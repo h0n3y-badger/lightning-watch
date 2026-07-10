@@ -1,0 +1,22 @@
+# --- signing secrets: NEVER commit ---
+release.keystore
+*.keystore
+*.jks
+keystore.properties
+
+# --- local machine config ---
+local.properties
+.idea/
+*.iml
+.DS_Store
+
+# --- Gradle / Android build output ---
+.gradle/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# --- APKs / bundles (share via Releases, don't track in source) ---
+*.apk
+*.aab
