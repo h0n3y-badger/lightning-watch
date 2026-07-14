@@ -21,6 +21,7 @@ import okhttp3.Response
 import org.json.JSONObject
 import java.io.IOException
 import java.util.ArrayDeque
+import java.util.Calendar
 import java.util.Locale
 import kotlin.math.asin
 import kotlin.math.cos
@@ -31,8 +32,10 @@ import kotlin.math.sqrt
 /**
  * Foreground service that keeps the Blitzortung feed alive with the screen
  * off and fires alert notifications on zone changes:
- * strikes enter 100 km, enter 30 km, and all-clear (no strikes inside the
- * radius for the whole 30-min window, matching the NWS wait rule).
+ * strikes enter the user's watch range, enter 30 km, and all-clear (no
+ * strikes inside the radius for the whole 30-min window, matching the NWS
+ * wait rule). Alerts respect the user's on/off, cooldown, and quiet-hours
+ * settings in [Prefs].
  */
 class MonitorService : Service() {
 
@@ -44,11 +47,12 @@ class MonitorService : Service() {
     private lateinit var blitz: BlitzortungClient
     private lateinit var nm: NotificationManager
 
-    /** 0 = clear, 1 = within 100 km (watch), 2 = within 30 km (alert) */
+    /** 0 = clear, 1 = within watch range, 2 = within 30 km (alert) */
     private var zone = 0
     private var lastOngoingText = ""
     private var tickCount = 0L
     private var lastApproachNotif = 0L
+    private var lastAlertAt = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -60,7 +64,7 @@ class MonitorService : Service() {
         )
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ALERTS, "Lightning alerts", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Strikes entering 100 km / 30 km and all-clear"
+                description = "Strikes entering the watch range / 30 km and all-clear"
                 enableVibration(true)
             }
         )
@@ -198,12 +202,13 @@ class MonitorService : Service() {
     }
 
     private fun evaluateZone(nearest: Double) {
+        val watchKm = Prefs.rangeKm(this).toDouble()
         // 5/10 km hysteresis so the boundary doesn't flap
         val z = when {
             nearest <= ALERT_KM -> 2
             zone == 2 && nearest <= ALERT_KM + 5 -> 2
-            nearest <= WATCH_KM -> 1
-            zone >= 1 && nearest <= WATCH_KM + 10 -> 1
+            nearest <= watchKm -> 1
+            zone >= 1 && nearest <= watchKm + 10 -> 1
             else -> 0
         }
         if (z == zone) return
@@ -216,16 +221,16 @@ class MonitorService : Service() {
                 "Nearest strike $km km away — unsafe for water. Get out and stay out until 30 min after the last close strike."
             )
             z == 1 && old == 0 -> alert(
-                "Lightning within ${WATCH_KM.toInt()} km",
+                "Lightning within ${watchKm.toInt()} km",
                 "Nearest strike $km km away. Storm in the area — keep an eye on it."
             )
             z == 1 && old == 2 -> alert(
                 "Lightning receding — beyond ${ALERT_KM.toInt()} km",
-                "Nearest strike in the last 30 min is $km km away. Still within ${WATCH_KM.toInt()} km."
+                "Nearest strike in the last 30 min is $km km away. Still within ${watchKm.toInt()} km."
             )
             z == 0 -> alert(
                 "All clear",
-                "No lightning within ${WATCH_KM.toInt()} km for the last 30 minutes."
+                "No lightning within ${watchKm.toInt()} km for the last 30 minutes."
             )
         }
     }
@@ -236,7 +241,17 @@ class MonitorService : Service() {
         this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
     )
 
+    /**
+     * Zone-change state above still updates while muted; only the
+     * notification itself is suppressed by the user's settings.
+     */
     private fun alert(title: String, text: String) {
+        if (!Prefs.alertsEnabled(this)) return
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        if (Prefs.inQuietHours(this, hour)) return
+        val now = System.currentTimeMillis()
+        if (now - lastAlertAt < Prefs.cooldownMin(this) * 60_000L) return
+        lastAlertAt = now
         val n = Notification.Builder(this, CHANNEL_ALERTS)
             .setSmallIcon(R.drawable.ic_notif)
             .setContentTitle(title)
@@ -431,7 +446,6 @@ class MonitorService : Service() {
         const val CHANNEL_ALERTS = "alerts"
         const val NOTIF_ONGOING = 1
         const val NOTIF_ALERT = 2
-        const val WATCH_KM = 100.0
         const val ALERT_KM = 30.0
         const val TRACK_KM = 300.0
         const val WINDOW_MS = 30 * 60_000L

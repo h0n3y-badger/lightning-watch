@@ -10,15 +10,23 @@ import android.os.Bundle
 import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
 
@@ -76,6 +84,7 @@ class MainActivity : Activity() {
                 )
             }
         }
+        setupNotifSettings()
 
         if (hasLocationPermission()) {
             startMonitor()
@@ -155,6 +164,77 @@ class MainActivity : Activity() {
         startForegroundService(Intent(this, MonitorService::class.java))
     }
 
+    // ---- Notification settings panel ----
+
+    private fun setupNotifSettings() {
+        val prefs = Prefs.of(this)
+        val panel = findViewById<LinearLayout>(R.id.notifSettingsPanel)
+        val toggle = findViewById<Button>(R.id.notifSettingsButton)
+        toggle.setOnClickListener {
+            val open = panel.visibility == View.GONE
+            panel.visibility = if (open) View.VISIBLE else View.GONE
+            toggle.text = if (open) "⚙ Notification settings ▴" else "⚙ Notification settings ▾"
+        }
+
+        val alertsSwitch = findViewById<Switch>(R.id.alertsSwitch)
+        alertsSwitch.isChecked = Prefs.alertsEnabled(this)
+        alertsSwitch.setOnCheckedChangeListener { _, on ->
+            prefs.edit().putBoolean(Prefs.KEY_ALERTS, on).apply()
+        }
+
+        val cooldownLabels = Prefs.COOLDOWN_MINUTES.map {
+            when {
+                it == 0 -> "No delay"
+                it < 60 -> "$it min"
+                else -> "${it / 60} hour"
+            }
+        }
+        bindSpinner(
+            R.id.cooldownSpinner, cooldownLabels,
+            Prefs.COOLDOWN_MINUTES.indexOf(Prefs.cooldownMin(this))
+        ) { prefs.edit().putInt(Prefs.KEY_COOLDOWN_MIN, Prefs.COOLDOWN_MINUTES[it]).apply() }
+
+        val rangeLabels = Prefs.RANGE_KM.map {
+            "$it km (${(it * 0.621371).roundToInt()} mi)"
+        }
+        bindSpinner(
+            R.id.rangeSpinner, rangeLabels,
+            Prefs.RANGE_KM.indexOf(Prefs.rangeKm(this))
+        ) { prefs.edit().putInt(Prefs.KEY_RANGE_KM, Prefs.RANGE_KM[it]).apply() }
+
+        val quietRow = findViewById<LinearLayout>(R.id.quietRow)
+        val quietSwitch = findViewById<Switch>(R.id.quietSwitch)
+        fun applyQuietEnabled(on: Boolean) {
+            quietRow.alpha = if (on) 1f else 0.4f
+            findViewById<Spinner>(R.id.quietStartSpinner).isEnabled = on
+            findViewById<Spinner>(R.id.quietEndSpinner).isEnabled = on
+        }
+        quietSwitch.isChecked = Prefs.quietEnabled(this)
+        applyQuietEnabled(quietSwitch.isChecked)
+        quietSwitch.setOnCheckedChangeListener { _, on ->
+            prefs.edit().putBoolean(Prefs.KEY_QUIET_ENABLED, on).apply()
+            applyQuietEnabled(on)
+        }
+
+        val hours = (0..23).map { "%02d:00".format(Locale.US, it) }
+        bindSpinner(R.id.quietStartSpinner, hours, Prefs.quietStartHour(this)) {
+            prefs.edit().putInt(Prefs.KEY_QUIET_START, it).apply()
+        }
+        bindSpinner(R.id.quietEndSpinner, hours, Prefs.quietEndHour(this)) {
+            prefs.edit().putInt(Prefs.KEY_QUIET_END, it).apply()
+        }
+    }
+
+    private fun bindSpinner(id: Int, labels: List<String>, selected: Int, onPick: (Int) -> Unit) {
+        val spinner = findViewById<Spinner>(id)
+        spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
+        spinner.setSelection(selected.coerceIn(0, labels.size - 1))
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, rowId: Long) = onPick(pos)
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+    }
+
     private fun updateUi() {
         val now = System.currentTimeMillis()
         val userLat = MonitorState.userLat
@@ -177,11 +257,17 @@ class MainActivity : Activity() {
         }
         radarInfo.text = radarAt + " · Storm trend: " + (MonitorState.trendText ?: "n/a (needs strikes in range)")
 
-        val notifHint = if (!hasNotifPermission()) " · notifications OFF (alerts disabled)" else ""
+        val hourNow = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val notifHint = when {
+            !hasNotifPermission() -> " · notifications OFF (alerts disabled)"
+            !Prefs.alertsEnabled(this) -> " · alerts turned off in settings"
+            Prefs.inQuietHours(this, hourNow) -> " · quiet hours (alerts muted)"
+            else -> ""
+        }
         connStatus.text = when {
             !MonitorState.running -> "○ Monitor stopped — reopen or tap refresh to restart$notifHint"
             MonitorState.wsConnected ->
-                "● Live — Blitzortung connected · alerts at ${MonitorService.WATCH_KM.toInt()}/${MonitorService.ALERT_KM.toInt()} km · ${MonitorState.strikesSeenTotal} strikes seen worldwide$notifHint"
+                "● Live — Blitzortung connected · alerts at ${Prefs.rangeKm(this)}/${MonitorService.ALERT_KM.toInt()} km · ${MonitorState.strikesSeenTotal} strikes seen worldwide$notifHint"
             else -> "○ Reconnecting to lightning network…$notifHint"
         }
 
