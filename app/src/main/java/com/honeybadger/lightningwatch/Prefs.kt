@@ -14,12 +14,17 @@ object Prefs {
     const val KEY_QUIET_START = "quiet_start_hour"
     const val KEY_QUIET_END = "quiet_end_hour"
 
-    /** Spinner choices: minimum minutes between alert notifications. */
-    val COOLDOWN_MINUTES = intArrayOf(0, 1, 5, 10, 15, 30, 60)
+    /** Slider bounds: minimum minutes between alert notifications. */
+    const val COOLDOWN_MIN_MINUTES = 0
+    const val COOLDOWN_MAX_MINUTES = 60
 
-    /** Spinner choices: watch radius (km) that triggers alerts. The 30 km
-     *  water-safety alert radius is fixed by the NWS rule and not a setting. */
-    val RANGE_KM = intArrayOf(50, 100, 150, 200, 300)
+    /** Slider bounds: watch radius (km) that triggers alerts, in 10 km steps.
+     *  Max matches MonitorService.TRACK_KM (strikes beyond it aren't kept).
+     *  The 30 km water-safety alert radius is fixed by the NWS rule and not
+     *  a setting. */
+    const val RANGE_MIN_KM = 30
+    const val RANGE_MAX_KM = 300
+    const val RANGE_STEP_KM = 10
 
     fun of(ctx: Context): SharedPreferences =
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
