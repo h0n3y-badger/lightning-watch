@@ -165,10 +165,20 @@
                 android:textSize="12sp"
                 android:letterSpacing="0.1" />
 
-            <Spinner
-                android:id="@+id/cooldownSpinner"
+            <TextView
+                android:id="@+id/cooldownValue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingTop="4dp"
+                android:text="No delay"
+                android:textColor="#ECEFF1"
+                android:textSize="16sp" />
+
+            <SeekBar
+                android:id="@+id/cooldownSlider"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content" />
+                android:layout_height="wrap_content"
+                android:paddingTop="6dp" />
 
             <TextView
                 android:layout_width="wrap_content"
@@ -179,10 +189,20 @@
                 android:textSize="12sp"
                 android:letterSpacing="0.1" />
 
-            <Spinner
-                android:id="@+id/rangeSpinner"
+            <TextView
+                android:id="@+id/rangeValue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingTop="4dp"
+                android:text="100 km (62 mi)"
+                android:textColor="#ECEFF1"
+                android:textSize="16sp" />
+
+            <SeekBar
+                android:id="@+id/rangeSlider"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content" />
+                android:layout_height="wrap_content"
+                android:paddingTop="6dp" />
 
             <Switch
                 android:id="@+id/quietSwitch"

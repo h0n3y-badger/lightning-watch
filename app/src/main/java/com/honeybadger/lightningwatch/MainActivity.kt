@@ -17,6 +17,7 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
@@ -182,25 +183,25 @@ class MainActivity : Activity() {
             prefs.edit().putBoolean(Prefs.KEY_ALERTS, on).apply()
         }
 
-        val cooldownLabels = Prefs.COOLDOWN_MINUTES.map {
-            when {
-                it == 0 -> "No delay"
-                it < 60 -> "$it min"
-                else -> "${it / 60} hour"
+        bindSlider(
+            R.id.cooldownSlider, R.id.cooldownValue,
+            min = Prefs.COOLDOWN_MIN_MINUTES, max = Prefs.COOLDOWN_MAX_MINUTES, step = 1,
+            initial = Prefs.cooldownMin(this),
+            label = { min ->
+                when {
+                    min == 0 -> "No delay"
+                    min < 60 -> "$min min"
+                    else -> "1 hour"
+                }
             }
-        }
-        bindSpinner(
-            R.id.cooldownSpinner, cooldownLabels,
-            Prefs.COOLDOWN_MINUTES.indexOf(Prefs.cooldownMin(this))
-        ) { prefs.edit().putInt(Prefs.KEY_COOLDOWN_MIN, Prefs.COOLDOWN_MINUTES[it]).apply() }
+        ) { prefs.edit().putInt(Prefs.KEY_COOLDOWN_MIN, it).apply() }
 
-        val rangeLabels = Prefs.RANGE_KM.map {
-            "$it km (${(it * 0.621371).roundToInt()} mi)"
-        }
-        bindSpinner(
-            R.id.rangeSpinner, rangeLabels,
-            Prefs.RANGE_KM.indexOf(Prefs.rangeKm(this))
-        ) { prefs.edit().putInt(Prefs.KEY_RANGE_KM, Prefs.RANGE_KM[it]).apply() }
+        bindSlider(
+            R.id.rangeSlider, R.id.rangeValue,
+            min = Prefs.RANGE_MIN_KM, max = Prefs.RANGE_MAX_KM, step = Prefs.RANGE_STEP_KM,
+            initial = Prefs.rangeKm(this),
+            label = { km -> "$km km (${(km * 0.621371).roundToInt()} mi)" }
+        ) { prefs.edit().putInt(Prefs.KEY_RANGE_KM, it).apply() }
 
         val quietRow = findViewById<LinearLayout>(R.id.quietRow)
         val quietSwitch = findViewById<Switch>(R.id.quietSwitch)
@@ -223,6 +224,28 @@ class MainActivity : Activity() {
         bindSpinner(R.id.quietEndSpinner, hours, Prefs.quietEndHour(this)) {
             prefs.edit().putInt(Prefs.KEY_QUIET_END, it).apply()
         }
+    }
+
+    /** Wires a SeekBar to an int pref. The bar works in `step`-sized notches;
+     *  the label TextView tracks the thumb live and every user change saves. */
+    private fun bindSlider(
+        barId: Int, valueId: Int, min: Int, max: Int, step: Int,
+        initial: Int, label: (Int) -> String, onPick: (Int) -> Unit
+    ) {
+        val bar = findViewById<SeekBar>(barId)
+        val valueView = findViewById<TextView>(valueId)
+        fun toValue(progress: Int) = min + progress * step
+        bar.max = (max - min) / step
+        bar.progress = ((initial.coerceIn(min, max) - min) + step / 2) / step
+        valueView.text = label(toValue(bar.progress))
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                valueView.text = label(toValue(progress))
+                if (fromUser) onPick(toValue(progress))
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
     }
 
     private fun bindSpinner(id: Int, labels: List<String>, selected: Int, onPick: (Int) -> Unit) {
