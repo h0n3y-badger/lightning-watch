@@ -30,12 +30,14 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Foreground service that keeps the Blitzortung feed alive with the screen
- * off and fires alert notifications on zone changes:
- * strikes enter the user's watch range, enter 30 km, and all-clear (no
- * strikes inside the radius for the whole 30-min window, matching the NWS
- * wait rule). Alerts respect the user's on/off, cooldown, and quiet-hours
- * settings in [Prefs].
+ * Foreground service that keeps polling NOAA GOES lightning data with the
+ * screen off and fires alert notifications on zone changes:
+ * flashes enter the user's watch range, enter 30 km, and all-clear (no
+ * flashes inside the radius for the whole 30-min window, matching the NWS
+ * wait rule). GLM positions can be off by ~8 km, so every zone check treats
+ * a flash as [POSITION_ERROR_KM] closer than reported: alerts err early.
+ * Alerts respect the user's on/off, cooldown, and quiet-hours settings in
+ * [Prefs].
  */
 class MonitorService : Service() {
 
@@ -44,7 +46,7 @@ class MonitorService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val http = OkHttpClient()
     private val strikes = ArrayDeque<Strike>()
-    private lateinit var blitz: BlitzortungClient
+    private lateinit var glm: GlmClient
     private lateinit var nm: NotificationManager
 
     /** 0 = clear, 1 = within watch range, 2 = within 30 km (alert) */
@@ -58,10 +60,6 @@ class MonitorService : Service() {
     private val locateRetry = Runnable { locateRetryPending = false; locate() }
     /** Per-host "don't call before" times, set when a server answers 429. */
     private val backoffUntil = HashMap<String, Long>()
-    private val userAgent by lazy {
-        val v = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { null }
-        "LightningWatch/${v ?: "dev"} (personal weather-safety app)"
-    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -73,29 +71,45 @@ class MonitorService : Service() {
         )
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ALERTS, "Lightning alerts", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Strikes entering the watch range / 30 km and all-clear"
+                description = "Lightning entering the watch range / 30 km and all-clear"
                 enableVibration(true)
             }
         )
         startForeground(NOTIF_ONGOING, buildOngoing("Starting…"))
         MonitorState.running = true
 
-        blitz = BlitzortungClient(handler, ::isTracked, ::onStrike) { connected, _ ->
-            MonitorState.wsConnected = connected
-            if (connected && MonitorState.monitoringSince == 0L) {
-                MonitorState.monitoringSince = System.currentTimeMillis()
+        glm = GlmClient(handler, ::isTracked, ::onStrike) { ok, satellite, dataTime ->
+            if (ok) {
+                MonitorState.feedSatellite = satellite
+                MonitorState.feedDataTimeMillis = dataTime
+                MonitorState.feedLive = true
+                if (MonitorState.monitoringSince == 0L) {
+                    MonitorState.monitoringSince = System.currentTimeMillis()
+                }
+            } else {
+                MonitorState.feedLive = false
             }
         }
-        blitz.start()
+        glm.start()
         locate()
         fetchWind()
         fetchRadar()
 
         handler.post(object : Runnable {
             override fun run() {
-                blitz.watchdog()
-                MonitorState.strikesSeenTotal = blitz.strikesSeenTotal
+                MonitorState.strikesSeenTotal = glm.flashesSeenTotal
+                MonitorState.bytesFetched = glm.bytesFetchedTotal
+                // Data older than 3 min means the feed is stuck or offline.
+                val dataAt = MonitorState.feedDataTimeMillis
+                if (dataAt != 0L && System.currentTimeMillis() - dataAt > 180_000L) MonitorState.feedLive = false
                 recompute()
+                // Read every GOES file while lightning is anywhere in tracking
+                // range; otherwise sample one file a minute.
+                val wantActive = strikes.isNotEmpty()
+                if (wantActive != glm.active) {
+                    glm.active = wantActive
+                    if (wantActive) glm.pollSoon()
+                }
                 tickCount++
                 if (tickCount % 12 == 0L) locate()      // every minute
                 // Open-Meteo "current" values only refresh every 15 min
@@ -117,14 +131,14 @@ class MonitorService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         MonitorState.running = false
-        MonitorState.wsConnected = false
-        blitz.stop()
+        MonitorState.feedLive = false
+        glm.stop()
         handler.removeCallbacksAndMessages(null)
     }
 
     // ---- Lightning ----
 
-    /** Socket-thread prefilter: only strikes within TRACK_KM reach the main thread. */
+    /** Worker-thread prefilter: only flashes within TRACK_KM reach the main thread. */
     private fun isTracked(lat: Double, lon: Double): Boolean {
         val uLat = MonitorState.userLat
         val uLon = MonitorState.userLon
@@ -227,8 +241,11 @@ class MonitorService : Service() {
         return sorted[(sorted.size / 10).coerceAtMost(sorted.size - 1)]
     }
 
-    private fun evaluateZone(nearest: Double) {
+    private fun evaluateZone(nearestReported: Double) {
         val watchKm = Prefs.rangeKm(this).toDouble()
+        // Err early: assume each flash is as close as its position error allows.
+        val nearest = if (nearestReported == Double.MAX_VALUE) nearestReported
+            else (nearestReported - POSITION_ERROR_KM).coerceAtLeast(0.0)
         // 5/10 km hysteresis so the boundary doesn't flap
         val z = when {
             nearest <= ALERT_KM -> 2
@@ -240,19 +257,20 @@ class MonitorService : Service() {
         if (z == zone) return
         val old = zone
         zone = z
-        val km = "%.0f".format(Locale.US, nearest)
+        val km = "%.0f".format(Locale.US, nearestReported)
+        val err = "±${POSITION_ERROR_KM.toInt()} km"
         when {
             z == 2 -> alert(
                 "⚡ Lightning within ${ALERT_KM.toInt()} km",
-                "Nearest strike $km km away — unsafe for water. Get out and stay out until 30 min after the last close strike."
+                "Nearest flash ~$km km away ($err) — unsafe for water. Get out and stay out until 30 min after the last close strike."
             )
             z == 1 && old == 0 -> alert(
                 "Lightning within ${watchKm.toInt()} km",
-                "Nearest strike $km km away. Storm in the area — keep an eye on it."
+                "Nearest flash ~$km km away ($err). Storm in the area — keep an eye on it."
             )
             z == 1 && old == 2 -> alert(
                 "Lightning receding — beyond ${ALERT_KM.toInt()} km",
-                "Nearest strike in the last 30 min is $km km away. Still within ${watchKm.toInt()} km."
+                "Nearest flash in the last 30 min is ~$km km away ($err). Still within ${watchKm.toInt()} km."
             )
             z == 0 -> alert(
                 "All clear",
@@ -312,9 +330,9 @@ class MonitorService : Service() {
     private fun updateOngoing(nearest: Double) {
         val text = when {
             MonitorState.userLat.isNaN() -> "Waiting for location…"
-            !MonitorState.wsConnected && strikes.isEmpty() -> "Reconnecting to lightning network…"
-            nearest == Double.MAX_VALUE -> "No strikes within ${TRACK_KM.toInt()} km (30 min)"
-            else -> "Nearest strike %.1f km · %d tracked · %s".format(
+            !MonitorState.feedLive && strikes.isEmpty() -> "Waiting for GOES lightning data…"
+            nearest == Double.MAX_VALUE -> "No lightning within ${TRACK_KM.toInt()} km (30 min)"
+            else -> "Nearest flash ~%.0f km (±8) · %d tracked · %s".format(
                 Locale.US, nearest, strikes.size,
                 when (zone) { 2 -> "UNSAFE zone"; 1 -> "watch zone"; else -> "clear" }
             )
@@ -371,10 +389,10 @@ class MonitorService : Service() {
             haversineKm(MonitorState.userLat, MonitorState.userLon, loc.latitude, loc.longitude) > 1.0
         MonitorState.userLat = loc.latitude
         MonitorState.userLon = loc.longitude
+        glm.userLon = loc.longitude
         MonitorState.locationStatus = null
         if (moved) {
-            MonitorState.placeName = null
-            reverseGeocode()
+            MonitorState.placeName = Places.nearestLabel(this, loc.latitude, loc.longitude)
             fetchWind()
         }
         recompute()
@@ -447,34 +465,6 @@ class MonitorService : Service() {
         })
     }
 
-    private fun reverseGeocode() {
-        val lat = MonitorState.userLat
-        val lon = MonitorState.userLon
-        if (lat.isNaN()) return
-        val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&lat=%.3f&lon=%.3f"
-            .format(Locale.US, lat, lon)
-        if (backedOff("nominatim")) return
-        val req = Request.Builder().url(url)
-            .header("User-Agent", userAgent)
-            .build()
-        http.newCall(req).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {}
-
-            override fun onResponse(call: Call, response: Response) {
-                response.use {
-                    if (rateLimited("nominatim", it)) return
-                    val body = it.body?.string() ?: return
-                    try {
-                        val name = JSONObject(body).optString("display_name")
-                            .split(",").take(3).joinToString(",").trim()
-                        if (name.isNotEmpty()) MonitorState.placeName = name
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-        })
-    }
-
     // ---- Rate limiting ----
 
     private fun backedOff(api: String): Boolean =
@@ -498,6 +488,8 @@ class MonitorService : Service() {
         const val NOTIF_ONGOING = 1
         const val NOTIF_ALERT = 2
         const val ALERT_KM = 30.0
+        /** GOES GLM flash positions can be off by about this much. */
+        const val POSITION_ERROR_KM = 8.0
         const val TRACK_KM = 300.0
         const val WINDOW_MS = 30 * 60_000L
         const val MIN_TREND_STRIKES = 8      // per 10-min bucket, else trend too noisy

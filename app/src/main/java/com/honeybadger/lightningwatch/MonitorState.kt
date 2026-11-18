@@ -7,7 +7,12 @@ object MonitorState {
     @Volatile var userLon = Double.NaN
     @Volatile var placeName: String? = null
     @Volatile var windText: String? = null
-    @Volatile var wsConnected = false
+    /** GOES data arrived recently. */
+    @Volatile var feedLive = false
+    @Volatile var feedSatellite = ""
+    /** End of the coverage period of the newest GOES file read. */
+    @Volatile var feedDataTimeMillis = 0L
+    @Volatile var bytesFetched = 0L
     @Volatile var monitoringSince = 0L
     @Volatile var strikesSeenTotal = 0L
     @Volatile var nearestKm = Double.MAX_VALUE

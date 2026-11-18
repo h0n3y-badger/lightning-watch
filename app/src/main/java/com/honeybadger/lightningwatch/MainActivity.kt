@@ -2,6 +2,7 @@ package com.honeybadger.lightningwatch
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -36,6 +37,8 @@ class MainActivity : Activity() {
     // than the NWS 10-mile rule); stay out until 30 min after the last strike.
     private val unsafeKm = MonitorService.ALERT_KM
     private val cautionKm = 40.0
+    /** Distances below are compared after subtracting this: alerts err early. */
+    private val marginKm = MonitorService.POSITION_ERROR_KM
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -117,6 +120,35 @@ class MainActivity : Activity() {
         }
         setupNotifSettings()
 
+        if (Prefs.accuracyAcknowledged(this)) beginMonitoring() else showAccuracyNotice()
+    }
+
+    /**
+     * Shown once before monitoring starts: GOES positions are approximate,
+     * and the app compensates by alerting early.
+     */
+    private fun showAccuracyNotice() {
+        val km = marginKm.toInt()
+        val mi = (marginKm * 0.621371).roundToInt()
+        AlertDialog.Builder(this)
+            .setTitle("How accurate is this?")
+            .setMessage(
+                "Lightning positions come from NOAA's GOES weather satellites. " +
+                    "They can be off by as much as $km km ($mi mi).\n\n" +
+                    "To stay on the safe side, the app treats every flash as $km km closer " +
+                    "than reported, so notifications can arrive up to $km km early.\n\n" +
+                    "The satellite can also miss some flashes. If you hear thunder, " +
+                    "you are close enough to be struck."
+            )
+            .setCancelable(false)
+            .setPositiveButton("I understand") { _, _ ->
+                Prefs.of(this).edit().putBoolean(Prefs.KEY_ACCURACY_ACK, true).apply()
+                beginMonitoring()
+            }
+            .show()
+    }
+
+    private fun beginMonitoring() {
         if (hasLocationPermission()) {
             startMonitor()
         } else {
@@ -160,6 +192,7 @@ class MainActivity : Activity() {
             data.put("windLabel", MonitorState.windMapLabel ?: "")
         }
         data.put("rangeKm", rangeKm)
+        data.put("alertKm", unsafeKm)
         if (!sendStrikes && rangeKm == pushedRangeKm) {
             mapView.evaluateJavascript("window.updateData($data)", null)
             return
@@ -182,7 +215,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (hasLocationPermission() && !MonitorState.running) startMonitor()
+        if (Prefs.accuracyAcknowledged(this) && hasLocationPermission() && !MonitorState.running) startMonitor()
     }
 
     override fun onDestroy() {
@@ -334,40 +367,44 @@ class MainActivity : Activity() {
             Prefs.inQuietHours(this, hourNow) -> " · quiet hours (alerts muted)"
             else -> ""
         }
+        val dataAgeSec = if (MonitorState.feedDataTimeMillis == 0L) -1L
+            else ((now - MonitorState.feedDataTimeMillis) / 1000L).coerceAtLeast(0L)
         connStatus.text = when {
             !MonitorState.running -> "○ Monitor stopped — reopen or tap refresh to restart$notifHint"
-            MonitorState.wsConnected ->
-                "● Live — Blitzortung connected · alerts at ${Prefs.rangeKm(this)}/${MonitorService.ALERT_KM.toInt()} km · ${MonitorState.strikesSeenTotal} strikes seen worldwide$notifHint"
-            else -> "○ Reconnecting to lightning network…$notifHint"
+            MonitorState.feedLive ->
+                "● Live — NOAA ${MonitorState.feedSatellite} lightning data ${dataAgeSec}s old · alerts at ${Prefs.rangeKm(this)}/${MonitorService.ALERT_KM.toInt()} km (±${marginKm.toInt()} km) · ${MonitorState.strikesSeenTotal} flashes checked · ${MonitorState.bytesFetched / 1024} KB used$notifHint"
+            else -> "○ Waiting for GOES satellite lightning data…$notifHint"
         }
 
         if (nearestKm == Double.MAX_VALUE) {
             strikeDistance.text = "None nearby"
-            strikeDetail.text = "No strikes within ${MonitorService.TRACK_KM.toInt()} km in the last 30 min"
+            strikeDetail.text = "No lightning within ${MonitorService.TRACK_KM.toInt()} km in the last 30 min"
         } else {
-            strikeDistance.text = "%.1f km  (%.1f mi)".format(Locale.US, nearestKm, nearestKm * 0.621371)
-            strikeDetail.text = "${MonitorState.strikeCount} strike(s) within ${MonitorService.TRACK_KM.toInt()} km in the last 30 min · nearest was $nearestAgeMin min ago"
+            strikeDistance.text = "~%.0f km  (~%.0f mi)".format(Locale.US, nearestKm, nearestKm * 0.621371)
+            strikeDetail.text = "${MonitorState.strikeCount} flash(es) within ${MonitorService.TRACK_KM.toInt()} km in the last 30 min · nearest was $nearestAgeMin min ago · positions ±${marginKm.toInt()} km"
         }
 
+        // Thresholds apply to the closest the flash could really be.
+        val closest = if (nearestKm == Double.MAX_VALUE) nearestKm else (nearestKm - marginKm).coerceAtLeast(0.0)
         val monitoringSince = MonitorState.monitoringSince
         val monitoredMin = if (monitoringSince == 0L) 0 else (now - monitoringSince) / 60_000L
         when {
             userLat.isNaN() -> setBanner("#37474F", "WATER SAFETY: WAITING", "Need your location first")
-            !MonitorState.wsConnected && MonitorState.strikeCount == 0 -> setBanner(
+            !MonitorState.feedLive && MonitorState.strikeCount == 0 -> setBanner(
                 "#37474F", "WATER SAFETY: NO DATA",
-                "Not connected to the lightning network — treat as unsafe"
+                "No recent satellite lightning data — treat as unsafe"
             )
-            nearestKm <= unsafeKm -> setBanner(
+            closest <= unsafeKm -> setBanner(
                 "#C62828", "UNSAFE — GET OUT OF THE WATER",
-                "Lightning %.1f km away, $nearestAgeMin min ago. Stay out until 30 min after the last nearby strike.".format(Locale.US, nearestKm)
+                "Lightning ~%.0f km away (±${marginKm.toInt()} km), $nearestAgeMin min ago. Stay out until 30 min after the last nearby strike.".format(Locale.US, nearestKm)
             )
-            nearestKm <= cautionKm -> setBanner(
+            closest <= cautionKm -> setBanner(
                 "#EF6C00", "CAUTION — STORM NEARBY",
-                "Lightning %.1f km away. Storms can move fast; be ready to leave the water.".format(Locale.US, nearestKm)
+                "Lightning ~%.0f km away (±${marginKm.toInt()} km). Storms can move fast; be ready to leave the water.".format(Locale.US, nearestKm)
             )
             else -> {
                 val caveat = if (monitoredMin < 30) " (monitoring only $monitoredMin min so far — full 30-min picture at 30)" else ""
-                setBanner("#2E7D32", "SAFE — NO LIGHTNING THREAT", "No strikes within ${cautionKm.toInt()} km in the last 30 min$caveat")
+                setBanner("#2E7D32", "SAFE — NO LIGHTNING THREAT", "No lightning within ${cautionKm.toInt()} km (+${marginKm.toInt()} km margin) in the last 30 min$caveat")
             }
         }
     }
