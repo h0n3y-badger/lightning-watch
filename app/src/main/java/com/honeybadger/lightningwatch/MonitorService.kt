@@ -53,6 +53,15 @@ class MonitorService : Service() {
     private var tickCount = 0L
     private var lastApproachNotif = 0L
     private var lastAlertAt = 0L
+    private var snapshotSig = ""
+    private var locateRetryPending = false
+    private val locateRetry = Runnable { locateRetryPending = false; locate() }
+    /** Per-host "don't call before" times, set when a server answers 429. */
+    private val backoffUntil = HashMap<String, Long>()
+    private val userAgent by lazy {
+        val v = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { null }
+        "LightningWatch/${v ?: "dev"} (personal weather-safety app)"
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -71,7 +80,7 @@ class MonitorService : Service() {
         startForeground(NOTIF_ONGOING, buildOngoing("Starting…"))
         MonitorState.running = true
 
-        blitz = BlitzortungClient(handler, ::onStrike) { connected, _ ->
+        blitz = BlitzortungClient(handler, ::isTracked, ::onStrike) { connected, _ ->
             MonitorState.wsConnected = connected
             if (connected && MonitorState.monitoringSince == 0L) {
                 MonitorState.monitoringSince = System.currentTimeMillis()
@@ -85,10 +94,12 @@ class MonitorService : Service() {
         handler.post(object : Runnable {
             override fun run() {
                 blitz.watchdog()
+                MonitorState.strikesSeenTotal = blitz.strikesSeenTotal
                 recompute()
                 tickCount++
                 if (tickCount % 12 == 0L) locate()      // every minute
-                if (tickCount % 12 == 6L) fetchWind()   // every minute, offset
+                // Open-Meteo "current" values only refresh every 15 min
+                if (tickCount % 120 == 6L) fetchWind()  // every 10 min, offset
                 if (tickCount % 60 == 30L) fetchRadar() // every 5 min (frames update ~10 min)
                 handler.postDelayed(this, 5_000)
             }
@@ -113,8 +124,17 @@ class MonitorService : Service() {
 
     // ---- Lightning ----
 
+    /** Socket-thread prefilter: only strikes within TRACK_KM reach the main thread. */
+    private fun isTracked(lat: Double, lon: Double): Boolean {
+        val uLat = MonitorState.userLat
+        val uLon = MonitorState.userLon
+        if (uLat.isNaN()) return false
+        // Cheap latitude reject before the trig (1 deg lat ~ 111 km)
+        if (Math.abs(lat - uLat) > TRACK_KM / 111.0 + 0.1) return false
+        return haversineKm(uLat, uLon, lat, lon) <= TRACK_KM
+    }
+
     private fun onStrike(lat: Double, lon: Double, timeMillis: Long) {
-        MonitorState.strikesSeenTotal++
         val uLat = MonitorState.userLat
         val uLon = MonitorState.userLon
         if (uLat.isNaN()) return
@@ -136,7 +156,9 @@ class MonitorService : Service() {
         var nearestTime = 0L
         val newBucket = ArrayList<Double>()  // strike distances, last 10 min
         val oldBucket = ArrayList<Double>()  // 10-20 min ago
-        val snapshot = ArrayList<DoubleArray>(strikes.size)
+        val sig = "${strikes.size}:${strikes.peekFirst()?.timeMillis}:${strikes.peekLast()?.timeMillis}:$uLat:$uLon"
+        val rebuildSnapshot = sig != snapshotSig
+        val snapshot = if (rebuildSnapshot) ArrayList<DoubleArray>(strikes.size) else null
         if (!uLat.isNaN()) {
             for (s in strikes) {
                 val d = haversineKm(uLat, uLon, s.lat, s.lon)
@@ -144,13 +166,17 @@ class MonitorService : Service() {
                 val age = now - s.timeMillis
                 if (age <= 10 * 60_000L) newBucket.add(d)
                 else if (age <= 20 * 60_000L) oldBucket.add(d)
-                snapshot.add(doubleArrayOf(s.lat, s.lon, s.timeMillis.toDouble()))
+                snapshot?.add(doubleArrayOf(s.lat, s.lon, s.timeMillis.toDouble()))
             }
         }
         MonitorState.nearestKm = nearest
         MonitorState.nearestAgeMin = if (nearestTime == 0L) 0 else (now - nearestTime) / 60_000L
         MonitorState.strikeCount = strikes.size
-        MonitorState.strikesSnapshot = snapshot
+        if (snapshot != null) {
+            snapshotSig = sig
+            MonitorState.strikesSnapshot = snapshot
+            MonitorState.strikesVersion++
+        }
 
         evaluateTrend(newBucket, oldBucket, now)
         evaluateZone(nearest)
@@ -319,7 +345,11 @@ class MonitorService : Service() {
                 val best = loc ?: lastKnown(lm)
                 if (best == null) {
                     MonitorState.locationStatus = "No fix yet (try near a window or outside)"
-                    handler.postDelayed({ locate() }, 15_000)
+                    // One pending retry at most; the 1-min tick also calls locate()
+                    if (!locateRetryPending) {
+                        locateRetryPending = true
+                        handler.postDelayed(locateRetry, 15_000)
+                    }
                 } else {
                     onLocation(best)
                 }
@@ -354,13 +384,15 @@ class MonitorService : Service() {
         val lat = MonitorState.userLat
         val lon = MonitorState.userLon
         if (lat.isNaN()) return
-        val url = "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f".format(Locale.US, lat, lon) +
+        val url = "https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f".format(Locale.US, lat, lon) +
             "&current=wind_speed_10m,wind_gusts_10m,wind_direction_10m&wind_speed_unit=kmh"
+        if (backedOff("open-meteo")) return
         http.newCall(Request.Builder().url(url).build()).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {}
 
             override fun onResponse(call: Call, response: Response) {
                 response.use {
+                    if (rateLimited("open-meteo", it)) return
                     val body = it.body?.string() ?: return
                     try {
                         val current = JSONObject(body).getJSONObject("current")
@@ -390,6 +422,7 @@ class MonitorService : Service() {
     }
 
     private fun fetchRadar() {
+        if (backedOff("rainviewer")) return
         http.newCall(
             Request.Builder().url("https://api.rainviewer.com/public/weather-maps.json").build()
         ).enqueue(object : Callback {
@@ -397,6 +430,7 @@ class MonitorService : Service() {
 
             override fun onResponse(call: Call, response: Response) {
                 response.use {
+                    if (rateLimited("rainviewer", it)) return
                     val body = it.body?.string() ?: return
                     try {
                         val json = JSONObject(body)
@@ -417,16 +451,18 @@ class MonitorService : Service() {
         val lat = MonitorState.userLat
         val lon = MonitorState.userLon
         if (lat.isNaN()) return
-        val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&lat=%.5f&lon=%.5f"
+        val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&lat=%.3f&lon=%.3f"
             .format(Locale.US, lat, lon)
+        if (backedOff("nominatim")) return
         val req = Request.Builder().url(url)
-            .header("User-Agent", "LightningWatch/1.1 (personal weather-safety app)")
+            .header("User-Agent", userAgent)
             .build()
         http.newCall(req).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {}
 
             override fun onResponse(call: Call, response: Response) {
                 response.use {
+                    if (rateLimited("nominatim", it)) return
                     val body = it.body?.string() ?: return
                     try {
                         val name = JSONObject(body).optString("display_name")
@@ -437,6 +473,21 @@ class MonitorService : Service() {
                 }
             }
         })
+    }
+
+    // ---- Rate limiting ----
+
+    private fun backedOff(api: String): Boolean =
+        synchronized(backoffUntil) { System.currentTimeMillis() < (backoffUntil[api] ?: 0L) }
+
+    /** On 429/503, honour Retry-After (default 10 min) before calling [api] again. */
+    private fun rateLimited(api: String, response: Response): Boolean {
+        if (response.code != 429 && response.code != 503) return !response.isSuccessful
+        val retrySec = response.header("Retry-After")?.trim()?.toLongOrNull() ?: 600L
+        synchronized(backoffUntil) {
+            backoffUntil[api] = System.currentTimeMillis() + retrySec.coerceIn(60L, 3600L) * 1000L
+        }
+        return true
     }
 
     companion object {

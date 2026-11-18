@@ -17,6 +17,8 @@ object MonitorState {
 
     /** Each entry: [lat, lon, timeMillis] — for the map. */
     @Volatile var strikesSnapshot: List<DoubleArray> = emptyList()
+    /** Bumped whenever [strikesSnapshot] actually changes, so the map can skip redraws. */
+    @Volatile var strikesVersion = 0L
 
     /** RainViewer tile URL template with {z}/{x}/{y} placeholders. */
     @Volatile var radarTemplate: String? = null

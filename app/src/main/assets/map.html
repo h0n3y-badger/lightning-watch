@@ -64,12 +64,13 @@ window.updateData = function (d) {
       }).addTo(map).bindTooltip('You');
       rings = [
         L.circle([d.lat, d.lon], { radius: 30000, color: '#C62828', weight: 1.5, fill: false, dashArray: '6 6' }).addTo(map),
-        L.circle([d.lat, d.lon], { radius: 100000, color: '#EF6C00', weight: 1.5, fill: false, dashArray: '6 6' }).addTo(map)
+        L.circle([d.lat, d.lon], { radius: (d.rangeKm || 100) * 1000, color: '#EF6C00', weight: 1.5, fill: false, dashArray: '6 6' }).addTo(map)
       ];
     } else {
       userMarker.setLatLng([d.lat, d.lon]);
       rings.forEach(function (r) { r.setLatLng([d.lat, d.lon]); });
     }
+    if (typeof d.rangeKm === 'number') rings[1].setRadius(d.rangeKm * 1000);
     if (!centered) { map.setView([d.lat, d.lon], 8); centered = true; }
   }
   if (typeof d.windFromDeg === 'number') {
@@ -79,8 +80,9 @@ window.updateData = function (d) {
     document.getElementById('windArrow').style.transform = 'rotate(' + (toward - 90) + 'deg)';
     document.getElementById('windLabel').textContent = d.windLabel || '';
   }
+  if (!d.strikes) return;  // omitted when unchanged since last push
   strikeLayer.clearLayers();
-  (d.strikes || []).forEach(function (s) {
+  d.strikes.forEach(function (s) {
     var col = s[2] < 5 ? '#FFEB3B' : s[2] < 15 ? '#FFA000' : '#8D6E63';
     L.circleMarker([s[0], s[1]], { radius: 3, fillColor: col, fillOpacity: 0.9, weight: 0 })
       .addTo(strikeLayer);

@@ -11,6 +11,7 @@ import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.AdapterView
@@ -49,6 +50,17 @@ class MainActivity : Activity() {
     private lateinit var mapView: WebView
     private var mapReady = false
     private var uiTicks = 0L
+    private var pushedVersion = -1L
+    private var pushedMinute = -1L
+    private var pushedRangeKm = -1
+    private val uiLoop = object : Runnable {
+        override fun run() {
+            updateUi()
+            uiTicks++
+            if (uiTicks % 10 == 0L) pushMapData()
+            handler.postDelayed(this, 1_000)
+        }
+    }
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.US)
 
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
@@ -65,11 +77,29 @@ class MainActivity : Activity() {
         connStatus = findViewById(R.id.connStatus)
         radarInfo = findViewById(R.id.radarInfo)
         mapView = findViewById(R.id.mapView)
-        mapView.settings.javaScriptEnabled = true
+        mapView.settings.apply {
+            javaScriptEnabled = true
+            // map.html only needs file:///android_asset and https tiles
+            allowFileAccess = false
+            allowContentAccess = false
+            setGeolocationEnabled(false)
+            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        }
         mapView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 mapReady = true
+                pushedVersion = -1L
                 pushMapData()
+            }
+
+            // Never navigate the JS-enabled map away from the bundled page
+            // (e.g. tapping the Leaflet attribution link); open https links outside.
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest): Boolean {
+                val uri = request.url
+                if (uri.scheme == "https" && request.hasGesture()) {
+                    try { startActivity(Intent(Intent.ACTION_VIEW, uri)) } catch (_: Exception) {}
+                }
+                return true
             }
         }
         // Let the map pan instead of scrolling the page
@@ -97,29 +127,29 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
             requestPermissions(perms.toTypedArray(), 1)
         }
+    }
 
-        handler.post(object : Runnable {
-            override fun run() {
-                updateUi()
-                uiTicks++
-                if (uiTicks % 10 == 0L) pushMapData()
-                handler.postDelayed(this, 1_000)
-            }
-        })
+    // UI + map refresh only while visible; the service keeps monitoring.
+    override fun onStart() {
+        super.onStart()
+        handler.removeCallbacks(uiLoop)
+        handler.post(uiLoop)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        handler.removeCallbacks(uiLoop)
     }
 
     private fun pushMapData() {
         if (!mapReady) return
         val now = System.currentTimeMillis()
-        val strikes = JSONArray()
-        for (s in MonitorState.strikesSnapshot.takeLast(2000)) {
-            strikes.put(
-                JSONArray()
-                    .put(Math.round(s[0] * 1000.0) / 1000.0)
-                    .put(Math.round(s[1] * 1000.0) / 1000.0)
-                    .put((now - s[2].toLong()) / 60_000L)
-            )
-        }
+        val rangeKm = Prefs.rangeKm(this)
+        // Strike colours depend on age in minutes, so redraw when the set,
+        // the minute or the watch range changes, not on every tick.
+        val version = MonitorState.strikesVersion
+        val minute = now / 60_000L
+        val sendStrikes = version != pushedVersion || minute != pushedMinute
         val data = JSONObject()
         if (!MonitorState.userLat.isNaN()) {
             data.put("lat", MonitorState.userLat).put("lon", MonitorState.userLon)
@@ -128,6 +158,23 @@ class MainActivity : Activity() {
         if (!MonitorState.windFromDeg.isNaN()) {
             data.put("windFromDeg", MonitorState.windFromDeg)
             data.put("windLabel", MonitorState.windMapLabel ?: "")
+        }
+        data.put("rangeKm", rangeKm)
+        if (!sendStrikes && rangeKm == pushedRangeKm) {
+            mapView.evaluateJavascript("window.updateData($data)", null)
+            return
+        }
+        pushedVersion = version
+        pushedMinute = minute
+        pushedRangeKm = rangeKm
+        val strikes = JSONArray()
+        for (s in MonitorState.strikesSnapshot.takeLast(2000)) {
+            strikes.put(
+                JSONArray()
+                    .put(Math.round(s[0] * 1000.0) / 1000.0)
+                    .put(Math.round(s[1] * 1000.0) / 1000.0)
+                    .put((now - s[2].toLong()) / 60_000L)
+            )
         }
         data.put("strikes", strikes)
         mapView.evaluateJavascript("window.updateData($data)", null)
