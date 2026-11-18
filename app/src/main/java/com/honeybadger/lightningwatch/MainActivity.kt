@@ -32,9 +32,9 @@ import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
 
-    // US National Weather Service guidance: lightning within 10 miles means
-    // get out of the water; stay out until 30 minutes after the last strike.
-    private val unsafeKm = 16.0
+    // Unsafe radius matches the service's alert notification (30 km, wider
+    // than the NWS 10-mile rule); stay out until 30 min after the last strike.
+    private val unsafeKm = MonitorService.ALERT_KM
     private val cautionKm = 40.0
 
     private val handler = Handler(Looper.getMainLooper())
