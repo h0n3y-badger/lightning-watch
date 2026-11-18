@@ -111,6 +111,7 @@ class MonitorService : Service() {
                     if (wantActive) glm.pollSoon()
                 }
                 tickCount++
+                if (tickCount % 720 == 1L) UpdateChecker.maybeCheck(this@MonitorService, http)  // hourly look, daily fetch
                 if (tickCount % 12 == 0L) locate()      // every minute
                 // Open-Meteo "current" values only refresh every 15 min
                 if (tickCount % 120 == 6L) fetchWind()  // every 10 min, offset

@@ -156,6 +156,15 @@
                 android:textColor="#ECEFF1"
                 android:textSize="16sp" />
 
+            <Switch
+                android:id="@+id/updatesSwitch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="10dp"
+                android:text="Tell me when an update is available (checks GitHub once a day)"
+                android:textColor="#ECEFF1"
+                android:textSize="16sp" />
+
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"

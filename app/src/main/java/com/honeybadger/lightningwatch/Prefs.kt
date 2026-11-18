@@ -14,6 +14,9 @@ object Prefs {
     const val KEY_QUIET_START = "quiet_start_hour"
     const val KEY_QUIET_END = "quiet_end_hour"
     const val KEY_ACCURACY_ACK = "accuracy_notice_ack"
+    const val KEY_UPDATE_CHECK = "update_check_enabled"
+    const val KEY_UPDATE_LAST_CHECK = "update_last_check"
+    const val KEY_UPDATE_NOTIFIED = "update_notified_tag"
 
     /** Slider bounds: minimum minutes between alert notifications. */
     const val COOLDOWN_MIN_MINUTES = 0
@@ -37,6 +40,7 @@ object Prefs {
     fun quietStartHour(ctx: Context) = of(ctx).getInt(KEY_QUIET_START, 20)
     fun quietEndHour(ctx: Context) = of(ctx).getInt(KEY_QUIET_END, 10)
     fun accuracyAcknowledged(ctx: Context) = of(ctx).getBoolean(KEY_ACCURACY_ACK, false)
+    fun updateCheckEnabled(ctx: Context) = of(ctx).getBoolean(KEY_UPDATE_CHECK, true)
 
     /**
      * True while alerts should stay silent. Handles ranges that wrap past

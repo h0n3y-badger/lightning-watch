@@ -263,6 +263,12 @@ class MainActivity : Activity() {
             prefs.edit().putBoolean(Prefs.KEY_ALERTS, on).apply()
         }
 
+        val updatesSwitch = findViewById<Switch>(R.id.updatesSwitch)
+        updatesSwitch.isChecked = Prefs.updateCheckEnabled(this)
+        updatesSwitch.setOnCheckedChangeListener { _, on ->
+            prefs.edit().putBoolean(Prefs.KEY_UPDATE_CHECK, on).apply()
+        }
+
         bindSlider(
             R.id.cooldownSlider, R.id.cooldownValue,
             min = Prefs.COOLDOWN_MIN_MINUTES, max = Prefs.COOLDOWN_MAX_MINUTES, step = 1,
