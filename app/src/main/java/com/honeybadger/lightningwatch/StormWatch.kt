@@ -121,7 +121,7 @@ class StormWatch(private val model: StormModel?) {
 /** How often to wake up, and how much to read. The main battery knob. */
 object Schedule {
     /** Read every file only when lightning is close enough to matter to the forecast. */
-    const val FULL_READ_KM = 200.0
+    const val FULL_READ_KM = 150.0
 
     /**
      * Milliseconds until the next check. [thunderChance] is the NWS chance of

@@ -32,13 +32,21 @@ class GlmClient(base: OkHttpClient) {
 
     class FlashFile(val startMillis: Long, val lat: FloatArray, val lon: FloatArray)
 
-    private val http = base.newBuilder().dispatcher(okhttp3.Dispatcher().apply {
-        maxRequests = 32
-        maxRequestsPerHost = 32
-    }).build()
+    /**
+     * Few connections, all reused within a check. Each new one costs a TLS
+     * handshake of several KB, more than the data it would fetch. (OkHttp's
+     * default pool keeps only five and would reopen the rest over and over.)
+     */
+    private val http = base.newBuilder()
+        .dispatcher(okhttp3.Dispatcher().apply { maxRequests = CONNECTIONS; maxRequestsPerHost = CONNECTIONS })
+        .connectionPool(okhttp3.ConnectionPool(CONNECTIONS, 30, TimeUnit.SECONDS))
+        .build()
     private val layout = GlmReader.Layout()
     private var lastBucket = ""
     val bytesFetched = AtomicLong()
+
+    /** Close the connections now, while the radio is on anyway, instead of minutes later. */
+    fun sleep() = http.connectionPool.evictAll()
 
     /**
      * Reads what [Schedule.pick] selects. Files that fail are left out, so
@@ -181,6 +189,7 @@ class GlmClient(base: OkHttpClient) {
     }
 
     companion object {
+        private const val CONNECTIONS = 8
         private val KEY_RE = Regex("<Key>([^<]+\\.nc)</Key>")
         private val START_RE = Regex("_s(\\d{4})(\\d{3})(\\d{2})(\\d{2})(\\d{2})(\\d)_")
 

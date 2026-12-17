@@ -183,7 +183,7 @@ class MonitorService : Service() {
         } catch (e: Exception) {
             android.util.Log.w("LightningWatch", "check failed", e)
         } finally {
-            // Close idle sockets now, while the radio is on anyway.
+            glm.sleep()
             http.connectionPool.evictAll()
             MonitorState.checking = false
         }
