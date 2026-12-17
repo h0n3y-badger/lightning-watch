@@ -18,7 +18,6 @@ import android.location.LocationManager
 import android.location.LocationRequest
 import android.net.ConnectivityManager
 import android.net.Network
-import android.os.Build
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.IBinder
@@ -60,6 +59,7 @@ class MonitorService : Service() {
     private lateinit var wakeLock: PowerManager.WakeLock
     private var ongoingText = ""
     private var positionAt = NEVER
+    private var positionTriedAt = NEVER
     private var outlookAt = NEVER
     private var outlookTriedAt = NEVER
     @Volatile private var stopped = false
@@ -163,6 +163,7 @@ class MonitorService : Service() {
         MonitorState.checking = true
         publish()
         val appOpen = MonitorState.onChange != null
+        val began = SystemClock.elapsedRealtime()
         // Set the next alarm first: whatever goes wrong below, we wake up again.
         schedule(5 * 60_000L)
         var next = 60_000L
@@ -192,6 +193,11 @@ class MonitorService : Service() {
         MonitorState.bytesFetched = glm.bytesFetched.get()
         updateOngoing()
         schedule(next)
+        android.util.Log.i(
+            "LightningWatch",
+            "check ${MonitorState.checks}: ${MonitorState.assessment?.level}, ${watch.readStarts.size} files held, " +
+                "${MonitorState.bytesFetched / 1024} KB total, took ${SystemClock.elapsedRealtime() - began} ms, next in ${next / 1000} s"
+        )
         publish()
     }
 
@@ -261,7 +267,7 @@ class MonitorService : Service() {
         MonitorState.nextCheckMillis = System.currentTimeMillis() + delayMs
         val am = getSystemService(AlarmManager::class.java)
         val at = SystemClock.elapsedRealtime() + delayMs
-        if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
+        if (am.canScheduleExactAlarms()) {
             am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, alarmIntent(this))
         } else {
             am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, alarmIntent(this))
@@ -292,6 +298,10 @@ class MonitorService : Service() {
         val now = SystemClock.elapsedRealtime()
         val maxAge = Schedule.locationMaxAgeMillis(urgency(MonitorState.assessment), appOpen)
         if (now - positionAt < maxAge) return
+        // No fix last time (deep indoors, say): don't burn GPS time on every check.
+        val retry = if (MonitorState.lat.isNaN() || appOpen) 60_000L else 10 * 60_000L
+        if (now - positionTriedAt < retry) return
+        positionTriedAt = now
         if (!hasLocationPermission(this)) {
             MonitorState.locationProblem = "Location permission is off"
             return
@@ -323,14 +333,15 @@ class MonitorService : Service() {
         }
     }
 
-    /** One position, waiting at most 20 s on the worker thread. */
+    /** One position, waiting at most 20 s on the worker thread. The caller handles a missing permission. */
+    @android.annotation.SuppressLint("MissingPermission")
     private fun freshFix(lm: LocationManager, lowPower: Boolean): Location? {
         val enabled = lm.getProviders(true)
         val result = arrayOfNulls<Location>(1)
         val latch = CountDownLatch(1)
         val cancel = CancellationSignal()
         val done: (Location?) -> Unit = { result[0] = it; latch.countDown() }
-        if (Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in enabled) {
+        if (LocationManager.FUSED_PROVIDER in enabled) {
             val quality = if (lowPower) LocationRequest.QUALITY_LOW_POWER else LocationRequest.QUALITY_HIGH_ACCURACY
             val req = LocationRequest.Builder(0L).setQuality(quality).setDurationMillis(20_000L).build()
             lm.getCurrentLocation(LocationManager.FUSED_PROVIDER, req, cancel, mainExecutor, done)

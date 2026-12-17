@@ -97,7 +97,7 @@ function syncPlaces() {
 map.on('zoomend moveend', function () { syncLazy(); syncPlaces(); });
 syncPlaces();
 
-var userMarker = null, rings = [], centered = false;
+var userMarker = null, rings = [], centered = null;
 var flashLayer = L.layerGroup().addTo(map);
 
 // Rain radar: the weather service's own MRMS mosaics, public and keyless.
@@ -146,7 +146,8 @@ window.updateData = function (d) {
     rings.forEach(function (r) { r.setLatLng(at); });
     rings[0].setRadius(d.dangerKm * 1000);
     rings[1].setRadius((d.rangeKm || 0) * 1000).setStyle({ opacity: d.rangeKm ? 1 : 0 });
-    if (!centered) { map.setView(at, 7, { animate: false }); centered = true; }
+    // Centre once, then leave panning to the user unless they really travelled.
+    if (!centered || map.distance(centered, at) > 50000) { map.setView(at, 7, { animate: false }); centered = at; }
     syncRadar(d.lat, d.lon);
   }
   var key = JSON.stringify(d.flashes);

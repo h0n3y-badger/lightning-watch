@@ -161,6 +161,14 @@ class CoreTest {
         assertEquals(1, Schedule.pick(all, all.drop(1).toSet(), true, t0).size)
     }
 
+    @Test fun listingResumesAtTheFirstHole() {
+        val start = t0 - 30 * min
+        assertEquals(start, Schedule.firstGap(emptySet(), start))
+        val all = (0..90).map { start + it * 20_000L }.toSet()
+        assertEquals(t0, Schedule.firstGap(all, start))
+        assertEquals(start + 180_000L, Schedule.firstGap(all.filter { it - start !in 200_000L..400_000L }.toSet(), start))
+    }
+
     // ---- Parsing ----
 
     @Test fun nwsOutlook() {

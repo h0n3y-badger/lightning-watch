@@ -109,8 +109,8 @@ class StormWatch(private val model: StormModel?) {
         const val TRACK_KM = 300.0
         const val WINDOW_MS = 30 * 60_000L
         const val FILE_MS = 20_000L
-        /** Forecast chance that triggers the heads-up; picked on validation data by train.py. */
-        const val COMING_CHANCE = 0.50f
+        /** Forecast chance that triggers the heads-up; chosen on validation storms, see tools/model/report.txt. */
+        const val COMING_CHANCE = 0.35f
         const val NEARBY_CHANCE = 0.20f
         private const val MAX_GAP_MS = 65_000L
         private const val FRESH_MS = 5 * 60_000L
@@ -140,6 +140,16 @@ object Schedule {
         appOpen -> 2 * 60_000L
         nearestKm != null && nearestKm <= FULL_READ_KM -> 5 * 60_000L
         else -> 20 * 60_000L
+    }
+
+    /** Where reading has to resume to leave no hole after [windowStart]: usually the newest file read. */
+    fun firstGap(read: Set<Long>, windowStart: Long): Long {
+        var prev = windowStart
+        for (t in read.sorted()) {
+            if (t - prev > 30_000L) break
+            prev = maxOf(prev, t)
+        }
+        return prev
     }
 
     /**

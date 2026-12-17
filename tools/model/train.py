@@ -14,8 +14,9 @@ frames, log1p(flash count). No date, time or place goes in, because with a
 few dozen storm days the network could simply memorise them.
 
 Every test window is later than every training window. Validation windows are
-whole held-out days from the training period and pick the epoch, the
-calibration and the notification threshold; the test set is only scored.
+whole held-out days from the training period and pick the epoch and
+the calibration (and, with replay.py, the notification threshold); the test
+set is only scored.
 
 Writes OUT_DIR/storm.bin (weights), OUT_DIR/storm_check.bin (inputs and
 expected outputs for the Kotlin unit test) and OUT_DIR/report.txt.
@@ -180,13 +181,18 @@ def trend_features(D):
     return np.stack([D[:, 0], edge_new, np.clip(speed, -150, 150), D[:, 3], D[:, 4]], 1)
 
 
+def split(data):
+    """Whole windows are held out, never parts of the same storm."""
+    files = sorted(glob.glob(os.path.join(data, "train", "*.bin")))
+    val = files[3::6]
+    return [f for f in files if f not in val], val
+
+
 def main(data, out):
     torch.manual_seed(1)
-    files = sorted(glob.glob(os.path.join(data, "train", "*.bin")))
-    val_files = files[3::6]
-    train_files = [f for f in files if f not in val_files]
+    train_files, val_files = split(data)
     test_files = sorted(glob.glob(os.path.join(data, "test", "*.bin")))
-    Xtr, Ytr, Dtr, _ = load(train_files, 1, 90)
+    Xtr, Ytr, Dtr, _ = load(train_files, 1, 60)
     Xva, Yva, Dva, _ = load(val_files, 2, 60)
     Xte, Yte, Dte, Ete = load(test_files, 3, 60)
     lines = []
@@ -265,7 +271,6 @@ def main(data, out):
     trend_v = logistic(trend_features(Dtr), Ytr[:, -1], trend_features(Dva))
     trend_t = logistic(trend_features(Dtr), Ytr[:, -1], trend_features(Dte))
     say("\nHeads-up when lightning is still more than 38 km away (threshold picked on validation)")
-    chosen = None
     for want in (0.5, 0.6, 0.7):
         for label, v, t in (("old trend", trend_v, trend_t), ("model", pv[:, -1], pt[:, -1])):
             thr = next((c for c in np.arange(0.1, 0.96, 0.01)
@@ -278,9 +283,6 @@ def main(data, out):
             say(f"  aim {want:.0%} right, {label:9s}: threshold {thr:.2f}, right {Yte[m, -1].mean():.0%} of the time, "
                 f"catches {hits.sum() / (far_t & (Yte[:, -1] == 1)).sum():.0%} of arrivals, "
                 f"median lead {np.nanmedian(Ete[hits]):.0f} min")
-            if label == "model" and want == 0.6:
-                chosen = thr
-    say(f"\nnotification threshold: {chosen}")
 
     os.makedirs(out, exist_ok=True)
     layers = [net.c1, net.c2, net.c3, net.f1, net.f2]

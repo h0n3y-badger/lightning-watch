@@ -1,0 +1,55 @@
+windows: 110 train, 22 validation, 22 test (all later)
+samples: 266074 / 53590 / 55776; reached within the hour: 14.1% / 12.6% / 13.4%
+parameters: 37413
+
+TEST, chance of a flash within 30 km (AUC higher is better, Brier lower)
+               base rate          nearest only       old trend logic            this model
+0-15 min            8.3%   auc 0.956 br 0.0364   auc 0.959 br 0.0331   auc 0.964 br 0.0273
+15-30 min           8.3%   auc 0.931 br 0.0462   auc 0.936 br 0.0424   auc 0.942 br 0.0367
+30-45 min           8.2%   auc 0.907 br 0.0529   auc 0.914 br 0.0488   auc 0.924 br 0.0430
+45-60 min           8.1%   auc 0.887 br 0.0573   auc 0.897 br 0.0532   auc 0.910 br 0.0477
+within 1 h         13.4%   auc 0.914 br 0.0647   auc 0.917 br 0.0612   auc 0.926 br 0.0540
+
+Calibration on test, 'within 1 h': forecast chance vs what happened
+    0%-  2%: said  1.4%, happened  1.2%  (n=25026)
+    2%-  5%: said  3.0%, happened  3.2%  (n=12261)
+    5%- 10%: said  7.1%, happened  7.6%  (n=5185)
+   10%- 20%: said 14.1%, happened 15.5%  (n=4206)
+   20%- 30%: said 24.5%, happened 27.1%  (n=1917)
+   30%- 40%: said 34.7%, happened 35.8%  (n=1026)
+   40%- 50%: said 45.0%, happened 45.4%  (n=725)
+   50%- 60%: said 55.0%, happened 52.3%  (n=644)
+   60%- 70%: said 64.8%, happened 61.9%  (n=645)
+   70%- 80%: said 75.0%, happened 73.4%  (n=668)
+   80%- 90%: said 85.3%, happened 81.4%  (n=683)
+   90%-100%: said 97.9%, happened 97.1%  (n=2790)
+
+Heads-up when lightning is still more than 38 km away (threshold picked on validation)
+  aim 50% right, old trend: threshold 0.51, right 46% of the time, catches 2% of arrivals, median lead 17 min
+  aim 50% right, model    : threshold 0.40, right 55% of the time, catches 16% of arrivals, median lead 27 min
+  aim 60% right, old trend: threshold 0.54, right 60% of the time, catches 1% of arrivals, median lead 20 min
+  aim 60% right, model    : threshold 0.54, right 67% of the time, catches 10% of arrivals, median lead 26 min
+  aim 70% right, old trend: threshold 0.54, right 60% of the time, catches 1% of arrivals, median lead 20 min
+  aim 70% right, model    : threshold 0.67, right 76% of the time, catches 6% of arrivals, median lead 23 min
+
+
+REPLAY, validation windows (the 35% heads-up threshold was chosen here:
+lowest one where at least 60% of heads-ups were followed by the danger alert)
+2375 spots with lightning on the map
+heads-up at 20%: 776 sent, 28% had lightning within 30 km in the hour (44% set off the danger alert); 56% of 331 arrivals were announced, median 45 min ahead
+heads-up at 25%: 592 sent, 32% had lightning within 30 km in the hour (49% set off the danger alert); 53% of 331 arrivals were announced, median 39 min ahead
+heads-up at 30%: 455 sent, 37% had lightning within 30 km in the hour (55% set off the danger alert); 47% of 331 arrivals were announced, median 34 min ahead
+heads-up at 35%: 349 sent, 43% had lightning within 30 km in the hour (62% set off the danger alert); 40% of 331 arrivals were announced, median 31 min ahead
+heads-up at 40%: 267 sent, 50% had lightning within 30 km in the hour (70% set off the danger alert); 35% of 331 arrivals were announced, median 27 min ahead
+heads-up at 50%: 174 sent, 57% had lightning within 30 km in the hour (76% set off the danger alert); 26% of 331 arrivals were announced, median 23 min ahead
+heads-up at 60%: 112 sent, 67% had lightning within 30 km in the hour (86% set off the danger alert); 18% of 331 arrivals were announced, median 16 min ahead
+
+REPLAY, test windows
+2581 spots with lightning on the map
+heads-up at 20%: 795 sent, 35% had lightning within 30 km in the hour (51% set off the danger alert); 66% of 395 arrivals were announced, median 44 min ahead
+heads-up at 25%: 616 sent, 38% had lightning within 30 km in the hour (55% set off the danger alert); 59% of 395 arrivals were announced, median 40 min ahead
+heads-up at 30%: 480 sent, 43% had lightning within 30 km in the hour (61% set off the danger alert); 51% of 395 arrivals were announced, median 38 min ahead
+heads-up at 35%: 381 sent, 46% had lightning within 30 km in the hour (67% set off the danger alert); 45% of 395 arrivals were announced, median 31 min ahead
+heads-up at 40%: 306 sent, 52% had lightning within 30 km in the hour (72% set off the danger alert); 40% of 395 arrivals were announced, median 24 min ahead
+heads-up at 50%: 217 sent, 56% had lightning within 30 km in the hour (78% set off the danger alert); 29% of 395 arrivals were announced, median 23 min ahead
+heads-up at 60%: 141 sent, 67% had lightning within 30 km in the hour (87% set off the danger alert); 21% of 395 arrivals were announced, median 19 min ahead

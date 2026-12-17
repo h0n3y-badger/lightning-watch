@@ -15,7 +15,9 @@ android {
 
     defaultConfig {
         applicationId "com.honeybadger.lightningwatch"
-        minSdk 30
+        minSdk 33 // Pixel 7a and later shipped with Android 13 or newer
+        // Deliberately not 35+: that would cap background monitoring after a
+        // reboot at six hours a day (dataSync foreground service limit).
         targetSdk 34
         versionCode 8
         versionName "3.0"

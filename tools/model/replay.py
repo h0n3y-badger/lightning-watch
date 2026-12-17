@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Replay test storms past fixed spots, the way the app experiences them.
 
-    replay.py DATA_DIR MODEL_DIR [train|test]
+    replay.py DATA_DIR MODEL_DIR [val|test]|test]
 
 Snapshot scores in train.py ask "was this one forecast right?". This asks
 what a user sees: of the storms that reached them, how many came with a
@@ -16,7 +16,7 @@ import sys
 import numpy as np
 import torch
 
-from train import CELL_KM, CELLS, FRAME_S, FRAMES, HALF, REC, DEV, Net, km_offsets, prep
+from train import CELL_KM, CELLS, FRAME_S, FRAMES, HALF, REC, DEV, Net, km_offsets, prep, split
 
 ALERT_KM = 38.0  # 30 km danger radius plus the 8 km position margin
 
@@ -33,11 +33,11 @@ def load_net(path):
     return net.eval()
 
 
-def main(data, model, split="test", spots=250):
+def main(data, model, which="test", spots=250):
     net = load_net(model)
     rng = np.random.default_rng(9)
     tracks = []
-    for path in sorted(glob.glob(os.path.join(data, split, "*.bin"))):
+    for path in split(data)[1] if which == "val" else sorted(glob.glob(os.path.join(data, "test", "*.bin"))):
         a = np.fromfile(path, dtype=REC)
         if len(a) == 0:
             continue

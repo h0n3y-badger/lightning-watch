@@ -51,8 +51,7 @@ class GlmClient(base: OkHttpClient) {
             lastBucket = bucket
         }
         val windowStart = now - StormWatch.WINDOW_MS - StormWatch.FILE_MS
-        // Sampling only needs files newer than the last one read.
-        val from = if (full) windowStart else maxOf(windowStart, read.maxOrNull() ?: 0L)
+        val from = if (full) Schedule.firstGap(read, windowStart) else maxOf(windowStart, read.maxOrNull() ?: 0L)
         val keys = list(bucket, from, now)
         val chosen = Schedule.pick(keys.keys.toList(), read, full, now)
         if (chosen.isEmpty()) return emptyList()

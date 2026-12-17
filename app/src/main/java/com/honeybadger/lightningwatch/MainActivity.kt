@@ -10,7 +10,6 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -98,7 +97,7 @@ class MainActivity : Activity() {
             need += Manifest.permission.ACCESS_FINE_LOCATION
             need += Manifest.permission.ACCESS_COARSE_LOCATION
         }
-        if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) {
+        if (!granted(Manifest.permission.POST_NOTIFICATIONS)) {
             need += Manifest.permission.POST_NOTIFICATIONS
         }
         if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
@@ -152,7 +151,7 @@ class MainActivity : Activity() {
         setText(R.id.statusDetail, s.detail)
 
         renderFix()
-        renderForecast(if (on) a?.forecast else null)
+        renderForecast(a?.forecast?.takeIf { on && it.hour >= 0.05f })
         renderFacts(a, now)
         renderAbout()
         pushMap(a, now)
@@ -197,7 +196,7 @@ class MainActivity : Activity() {
     }
 
     private fun openNotificationSettings() {
-        if (Build.VERSION.SDK_INT >= 33 && shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) begin()
+        if (shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) begin()
         else open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
     }
 
@@ -253,7 +252,7 @@ class MainActivity : Activity() {
             lines += a.nearestKm?.let {
                 val min = ((now - a.nearestTimeMillis) / 60_000).coerceAtLeast(0)
                 val ago = if (min < 1) "just now" else "$min min ago"
-                "⚡ Nearest lightning: ${units.distance(it)} ${Geo.compass(a.nearestBearing)}, $ago"
+                "⚡ Nearest: ${units.distance(it)} ${Geo.compass(a.nearestBearing)}, $ago"
             } ?: "⚡ No lightning within ${units.distance(StormWatch.TRACK_KM)} in the last 30 minutes"
         }
         MonitorState.outlook?.let { o ->

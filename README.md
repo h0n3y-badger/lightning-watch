@@ -11,7 +11,7 @@ Covers the continental US, Hawaii and nearby waters (Alaska is at the edge
 of the satellites' view). The base map is Natural Earth, bundled in the app
 and fully offline; rebuild it with `tools/build_map.py`.
 
-Kotlin + Jetpack Compose. Runs on Android 11+ (minSdk 30).
+Kotlin + Jetpack Compose. Made for Pixel 7a and later (Android 13+).
 
 ## Build
 

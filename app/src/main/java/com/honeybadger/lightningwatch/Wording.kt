@@ -15,6 +15,8 @@ object Wording {
         if (!running) return Status(GREY, "Not watching", "Turn on the switch to get lightning alerts.")
         if (!located) return Status(GREY, "Finding your location…", problem ?: "This can take a few seconds.")
         if (a == null) return Status(GREY, "Checking the sky…", "Reading the last 30 minutes of satellite data.")
+        val stale = if (online || a.level == Level.NO_DATA) "" else
+            " No internet right now: this is from ${(now - a.dataTimeMillis) / 60_000} min ago."
         val near = a.nearestKm?.let { "${u.distance(it)} to the ${Geo.compass(a.nearestBearing)}" }
         return when (a.level) {
             Level.NO_DATA -> Status(
@@ -34,16 +36,19 @@ object Wording {
             }
             Level.COMING -> Status(
                 ORANGE, "Storm heading your way",
-                "${chance(a)} chance of lightning near you within the hour, most likely ${window(a)}. Start packing up."
+                "${chance(a)} chance of lightning near you within the hour, most likely ${window(a)}. Start packing up.$stale"
             )
             Level.NEARBY -> Status(
                 YELLOW, "Storm in the area",
-                (near?.let { "Nearest lightning is $it. " } ?: "") + "Stay close to shelter."
+                (near?.let { "Nearest lightning is $it. " } ?: "") + "Stay close to shelter.$stale"
             )
             Level.CLEAR -> Status(
                 GREEN, "No lightning nearby",
-                if ((thunderToday ?: 0) >= 15) "Thunderstorms are possible later: $thunderToday% chance in the next 12 hours."
-                else "We'll alert you if that changes."
+                when {
+                    stale.isNotEmpty() -> "Can't see new lightning until you're back online.$stale"
+                    (thunderToday ?: 0) >= 15 -> "Thunderstorms are possible later: $thunderToday% chance in the next 12 hours."
+                    else -> "We'll alert you if that changes."
+                }
             )
         }
     }
