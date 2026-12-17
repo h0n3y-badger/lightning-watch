@@ -20,3 +20,4 @@ captures/
 # --- APKs / bundles (share via Releases, don't track in source) ---
 *.apk
 *.aab
+/dist/

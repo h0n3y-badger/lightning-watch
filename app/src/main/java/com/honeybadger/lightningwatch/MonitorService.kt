@@ -166,7 +166,7 @@ class MonitorService : Service() {
         val began = SystemClock.elapsedRealtime()
         // Set the next alarm first: whatever goes wrong below, we wake up again.
         schedule(5 * 60_000L)
-        var next = 60_000L
+        var next = if (appOpen) 15_000L else 60_000L
         try {
             updatePosition(appOpen)
             val lat = MonitorState.lat
@@ -299,7 +299,8 @@ class MonitorService : Service() {
         val maxAge = Schedule.locationMaxAgeMillis(urgency(MonitorState.assessment), appOpen)
         if (now - positionAt < maxAge) return
         // No fix last time (deep indoors, say): don't burn GPS time on every check.
-        val retry = if (MonitorState.lat.isNaN() || appOpen) 60_000L else 10 * 60_000L
+        val first = MonitorState.lat.isNaN()
+        val retry = if (!appOpen) 10 * 60_000L else if (first) 0L else 60_000L
         if (now - positionTriedAt < retry) return
         positionTriedAt = now
         if (!hasLocationPermission(this)) {
@@ -316,8 +317,9 @@ class MonitorService : Service() {
             val known = lm.getProviders(true).mapNotNull { lm.getLastKnownLocation(it) }
                 .filter { age(it) < maxAge && (!it.hasAccuracy() || it.accuracy < 5_000f) }
                 .minByOrNull { age(it) }
-            val fix = known ?: freshFix(lm, lowPower = true)
-                ?: if (now - positionAt > 30 * 60_000L) freshFix(lm, lowPower = false) else null
+            // Someone waiting for the first position gets the fastest, most capable fix.
+            val fix = known ?: freshFix(lm, lowPower = !first)
+                ?: if (!first && now - positionAt > 30 * 60_000L) freshFix(lm, lowPower = false) else null
             if (fix != null) {
                 setPosition(fix.latitude, fix.longitude)
                 Prefs.savePosition(this, fix.latitude, fix.longitude)

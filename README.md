@@ -1,29 +1,65 @@
 # Lightning Watch
 
-An Android app that warns you about nearby lightning for outdoor and on-water
-safety. Lightning comes from NOAA's **GOES Geostationary Lightning Mapper**
-(GOES-19 east / GOES-18 west, read straight from NOAA's public open-data
-buckets, no server or key), wind from **Open-Meteo**, and it raises proximity
-alerts when flashes close in. GLM positions are good to about 8 km, so every
-alert check treats a flash as 8 km closer than reported.
+Tells you when to take shelter from lightning. Made for Pixel 7a and later
+(Android 13+), for anyone outdoors or on the water in the US.
 
-Covers the continental US, Hawaii and nearby waters (Alaska is at the edge
-of the satellites' view). The base map is Natural Earth, bundled in the app
-and fully offline; rebuild it with `tools/build_map.py`.
+Install it, tap **Start watching**, allow location and notifications. That's
+the whole setup: no account, no key, no server.
 
-Kotlin + Jetpack Compose. Made for Pixel 7a and later (Android 13+).
+- **Take shelter now** when lightning is within 30 km (19 mi), and **all
+  clear** after 30 watched minutes without any.
+- **Storm heading your way** when a storm is likely to reach you within the
+  hour. The forecast runs on the phone.
+- A map with recent lightning and rain, the wind, and today's chance of thunder.
+
+It is a helper, not a guarantee: the satellite misses some flashes, and phones
+lose signal. If you hear thunder, go inside.
+
+## Where the data comes from
+
+Everything is public and free to use, alerts included.
+
+| What | Source |
+|---|---|
+| Lightning | NOAA GOES-19 / GOES-18 Geostationary Lightning Mapper, from NOAA's open-data buckets |
+| Wind, thunder chance | US National Weather Service API |
+| Rain radar | NOAA MRMS map service |
+| Map, town names | Natural Earth, bundled with the app |
+
+Lightning positions are good to about 8 km, so every flash counts as 8 km
+closer than reported. Your location leaves the phone only as a 1 km grid point
+for the weather service and as the map area for radar images. Not affiliated
+with or endorsed by NOAA.
+
+## Battery
+
+The app sleeps. An alarm wakes it, it does about a second of work, and it
+sleeps again: every 10 minutes when the weather service sees no chance of
+thunder, every 5 when thunder is possible, and up to once a minute with
+lightning close by. It uses low-power location and reads only the 7% of each
+satellite file it needs.
+
+## The forecast
+
+`tools/model` holds everything: the downloader for NOAA's lightning archive,
+the training script, and `report.txt` with how well it does on 2026 storms it
+never saw, including where it falls short. It is a 37,000-parameter network
+written out in plain Kotlin (`StormModel.kt`).
+
+```sh
+javac -d /tmp/c app/src/main/java/com/honeybadger/lightningwatch/GlmReader.java tools/model/Collect.java
+java -cp /tmp/c Collect fetch noaa-goes16 data/train tools/model/windows-train-goes16.txt
+java -cp /tmp/c Collect fetch noaa-goes19 data/train tools/model/windows-train.txt
+java -cp /tmp/c Collect fetch noaa-goes19 data/test tools/model/windows-test.txt
+python tools/model/train.py data out     # needs numpy and PyTorch
+python tools/model/replay.py data out
+```
 
 ## Build
 
 ```sh
-JAVA_HOME=~/.gradle/jdks/eclipse_adoptium-17-amd64-linux.2 ./gradlew assembleRelease
+./gradlew testDebugUnitTest assembleDebug
 ```
 
-Signing config is read from a local `keystore.properties` (gitignored); without
-it the release build is produced unsigned.
-
-## Note
-
-APK releases are attached to this repo's Releases rather than committed to the
-tree. Sideloaded APKs are sometimes false-flagged by cloud drives' malware
-scanners — GitHub Releases avoids that.
+`tools/release.sh` tests, builds, signs and checks a release in one go. The
+base map is rebuilt with `tools/build_map.py`.

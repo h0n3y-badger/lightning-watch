@@ -3,12 +3,6 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
-def keystoreProps = new Properties()
-def keystorePropsFile = rootProject.file('keystore.properties')
-if (keystorePropsFile.exists()) {
-    keystorePropsFile.withInputStream { keystoreProps.load(it) }
-}
-
 android {
     namespace 'com.honeybadger.lightningwatch'
     compileSdk 34
@@ -23,22 +17,10 @@ android {
         versionName "3.0"
     }
 
-    signingConfigs {
-        release {
-            if (keystorePropsFile.exists()) {
-                storeFile rootProject.file(keystoreProps['storeFile'])
-                storePassword keystoreProps['storePassword']
-                keyAlias keystoreProps['keyAlias']
-                keyPassword keystoreProps['keyPassword']
-            }
-        }
-    }
+    // Release builds come out unsigned; tools/release.sh signs them.
     buildTypes {
         release {
             minifyEnabled false
-            if (keystorePropsFile.exists()) {
-                signingConfig signingConfigs.release
-            }
         }
     }
     compileOptions {
