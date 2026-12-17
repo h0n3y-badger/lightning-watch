@@ -1,308 +1,366 @@
 package com.honeybadger.lightningwatch
 
+import android.Manifest
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.location.Location
 import android.location.LocationManager
+import android.location.LocationRequest
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import okhttp3.Call
-import okhttp3.Callback
+import android.os.PowerManager
+import android.os.SystemClock
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import org.json.JSONObject
-import java.io.IOException
-import java.util.ArrayDeque
 import java.util.Calendar
-import java.util.Locale
-import kotlin.math.asin
-import kotlin.math.cos
-import kotlin.math.min
-import kotlin.math.sin
-import kotlin.math.sqrt
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Foreground service that keeps polling NOAA GOES lightning data with the
- * screen off and fires alert notifications on zone changes:
- * flashes enter the user's watch range, enter 30 km, and all-clear (no
- * flashes inside the radius for the whole 30-min window, matching the NWS
- * wait rule). GLM positions can be off by ~8 km, so every zone check treats
- * a flash as [POSITION_ERROR_KM] closer than reported: alerts err early.
- * Alerts respect the user's on/off, cooldown, and quiet-hours settings in
- * [Prefs].
+ * Watches for lightning in the background.
+ *
+ * Built to sleep: an alarm wakes the phone, [check] does everything in one
+ * short burst (position, satellite data, forecast, alerts), then the next
+ * alarm is set and the phone sleeps again. [Schedule] decides the gap, from
+ * one minute with lightning close by to ten when the weather service sees no
+ * chance of thunder. There are no timers in between, because a timer either
+ * keeps the phone awake or silently stops when it sleeps.
  */
 class MonitorService : Service() {
 
-    private data class Strike(val lat: Double, val lon: Double, val timeMillis: Long)
-
-    private val handler = Handler(Looper.getMainLooper())
-    private val http = OkHttpClient()
-    private val strikes = ArrayDeque<Strike>()
-    private lateinit var glm: GlmClient
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor { Thread(it, "monitor") }
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
+        .build()
+    private val glm = GlmClient(http)
+    private val nws = Nws(http)
+    private val alerts = AlertLogic()
+    private val queued = AtomicBoolean()
+    private lateinit var watch: StormWatch
     private lateinit var nm: NotificationManager
+    private lateinit var wakeLock: PowerManager.WakeLock
+    private var ongoingText = ""
+    private var positionAt = NEVER
+    private var outlookAt = NEVER
+    private var outlookTriedAt = NEVER
+    @Volatile private var stopped = false
 
-    /** 0 = clear, 1 = within watch range, 2 = within 30 km (alert) */
-    private var zone = 0
-    private var lastOngoingText = ""
-    private var tickCount = 0L
-    private var lastApproachNotif = 0L
-    private var lastAlertAt = 0L
-    private var snapshotSig = ""
-    private var locateRetryPending = false
-    private val locateRetry = Runnable { locateRetryPending = false; locate() }
-    /** Per-host "don't call before" times, set when a server answers 429. */
-    private val backoffUntil = HashMap<String, Long>()
+    private val network = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            // Back online after a failed check: don't wait for the next alarm.
+            if (!MonitorState.online) requestCheck()
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_STATUS, "Monitoring status", NotificationManager.IMPORTANCE_LOW)
-        )
-        nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ALERTS, "Lightning alerts", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Lightning entering the watch range / 30 km and all-clear"
-                enableVibration(true)
-            }
-        )
-        startForeground(NOTIF_ONGOING, buildOngoing("Starting…"))
+        nm = getSystemService(NotificationManager::class.java)
+        createChannels(nm)
+        wakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LightningWatch:check")
+            .apply { setReferenceCounted(false) }
+        watch = StormWatch(try { StormModel(assets.open("storm.bin")) } catch (_: Exception) { null })
+        Prefs.lastPosition(this)?.let { (lat, lon) -> setPosition(lat, lon) }
         MonitorState.running = true
-
-        glm = GlmClient(handler, ::isTracked, ::onStrike) { ok, satellite, dataTime ->
-            if (ok) {
-                MonitorState.feedSatellite = satellite
-                MonitorState.feedDataTimeMillis = dataTime
-                MonitorState.feedLive = true
-                if (MonitorState.monitoringSince == 0L) {
-                    MonitorState.monitoringSince = System.currentTimeMillis()
-                }
-            } else {
-                MonitorState.feedLive = false
-            }
-        }
-        glm.start()
-        locate()
-        fetchWind()
-        fetchRadar()
-
-        handler.post(object : Runnable {
-            override fun run() {
-                MonitorState.strikesSeenTotal = glm.flashesSeenTotal
-                MonitorState.bytesFetched = glm.bytesFetchedTotal
-                // Data older than 3 min means the feed is stuck or offline.
-                val dataAt = MonitorState.feedDataTimeMillis
-                if (dataAt != 0L && System.currentTimeMillis() - dataAt > 180_000L) MonitorState.feedLive = false
-                recompute()
-                // Read every GOES file while lightning is anywhere in tracking
-                // range; otherwise sample one file a minute.
-                val wantActive = strikes.isNotEmpty()
-                if (wantActive != glm.active) {
-                    glm.active = wantActive
-                    if (wantActive) glm.pollSoon()
-                }
-                tickCount++
-                if (tickCount % 720 == 1L) UpdateChecker.maybeCheck(this@MonitorService, http)  // hourly look, daily fetch
-                if (tickCount % 12 == 0L) locate()      // every minute
-                // Open-Meteo "current" values only refresh every 15 min
-                if (tickCount % 120 == 6L) fetchWind()  // every 10 min, offset
-                if (tickCount % 60 == 30L) fetchRadar() // every 5 min (frames update ~10 min)
-                handler.postDelayed(this, 5_000)
-            }
-        })
+        instance = this
+        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_REFRESH -> { locate(); fetchWind() }
-            ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
+        if (intent?.action == ACTION_STOP) {
+            Prefs.setMonitoring(this, false)
+            stopSelf()
+            return START_NOT_STICKY
         }
+        if (!goForeground()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        requestCheck()
         return START_STICKY
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        MonitorState.running = false
-        MonitorState.feedLive = false
-        glm.stop()
-        handler.removeCallbacksAndMessages(null)
-    }
-
-    // ---- Lightning ----
-
-    /** Worker-thread prefilter: only flashes within TRACK_KM reach the main thread. */
-    private fun isTracked(lat: Double, lon: Double): Boolean {
-        val uLat = MonitorState.userLat
-        val uLon = MonitorState.userLon
-        if (uLat.isNaN()) return false
-        // Cheap latitude reject before the trig (1 deg lat ~ 111 km)
-        if (Math.abs(lat - uLat) > TRACK_KM / 111.0 + 0.1) return false
-        return haversineKm(uLat, uLon, lat, lon) <= TRACK_KM
-    }
-
-    private fun onStrike(lat: Double, lon: Double, timeMillis: Long) {
-        val uLat = MonitorState.userLat
-        val uLon = MonitorState.userLon
-        if (uLat.isNaN()) return
-        val d = haversineKm(uLat, uLon, lat, lon)
-        if (d <= TRACK_KM) {
-            strikes.add(Strike(lat, lon, timeMillis))
-            if (d < MonitorState.nearestKm) recompute()
-        }
-    }
-
-    private fun recompute() {
-        val now = System.currentTimeMillis()
-        val cutoff = now - WINDOW_MS
-        while (strikes.isNotEmpty() && strikes.peekFirst().timeMillis < cutoff) strikes.pollFirst()
-
-        val uLat = MonitorState.userLat
-        val uLon = MonitorState.userLon
-        var nearest = Double.MAX_VALUE
-        var nearestTime = 0L
-        val newBucket = ArrayList<Double>()  // strike distances, last 10 min
-        val oldBucket = ArrayList<Double>()  // 10-20 min ago
-        val sig = "${strikes.size}:${strikes.peekFirst()?.timeMillis}:${strikes.peekLast()?.timeMillis}:$uLat:$uLon"
-        val rebuildSnapshot = sig != snapshotSig
-        val snapshot = if (rebuildSnapshot) ArrayList<DoubleArray>(strikes.size) else null
-        if (!uLat.isNaN()) {
-            for (s in strikes) {
-                val d = haversineKm(uLat, uLon, s.lat, s.lon)
-                if (d < nearest) { nearest = d; nearestTime = s.timeMillis }
-                val age = now - s.timeMillis
-                if (age <= 10 * 60_000L) newBucket.add(d)
-                else if (age <= 20 * 60_000L) oldBucket.add(d)
-                snapshot?.add(doubleArrayOf(s.lat, s.lon, s.timeMillis.toDouble()))
+    /**
+     * With the app on screen we may use live location. Restarted from the
+     * background (reboot, memory pressure) Android forbids that, so keep
+     * watching the last known place instead of not watching at all.
+     */
+    private fun goForeground(): Boolean {
+        val n = buildOngoing(ongoingText.ifEmpty { "Starting…" })
+        if (hasLocationPermission(this)) {
+            try {
+                startForeground(NOTIF_ONGOING, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+                return true
+            } catch (_: Exception) {
             }
         }
-        MonitorState.nearestKm = nearest
-        MonitorState.nearestAgeMin = if (nearestTime == 0L) 0 else (now - nearestTime) / 60_000L
-        MonitorState.strikeCount = strikes.size
-        if (snapshot != null) {
-            snapshotSig = sig
-            MonitorState.strikesSnapshot = snapshot
-            MonitorState.strikesVersion++
+        if (MonitorState.lat.isNaN()) return false
+        return try {
+            startForeground(NOTIF_ONGOING, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override fun onDestroy() {
+        stopped = true
+        instance = null
+        getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network)
+        getSystemService(AlarmManager::class.java).cancel(alarmIntent(this))
+        worker.shutdownNow()
+        if (wakeLock.isHeld) wakeLock.release()
+        MonitorState.running = false
+        MonitorState.checking = false
+        MonitorState.assessment = null
+        MonitorState.flashes = emptyList()
+        MonitorState.onChange?.invoke()
+        super.onDestroy()
+    }
+
+    // ---- The check ----
+
+    /** Queue a check unless one is already waiting. Safe from any thread. */
+    fun requestCheck() {
+        if (stopped || !queued.compareAndSet(false, true)) return
+        wakeLock.acquire(90_000L)
+        try {
+            worker.execute {
+                queued.set(false)
+                try {
+                    check()
+                } finally {
+                    if (!queued.get() && wakeLock.isHeld) wakeLock.release()
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            wakeLock.release()
+        }
+    }
+
+    private fun check() {
+        MonitorState.checking = true
+        publish()
+        val appOpen = MonitorState.onChange != null
+        // Set the next alarm first: whatever goes wrong below, we wake up again.
+        schedule(5 * 60_000L)
+        var next = 60_000L
+        try {
+            updatePosition(appOpen)
+            val lat = MonitorState.lat
+            val lon = MonitorState.lon
+            if (!lat.isNaN()) {
+                readLightning(lat, lon)
+                updateOutlook(lat, lon)
+                val a = MonitorState.assessment
+                next = Schedule.intervalMillis(urgency(a), MonitorState.outlook?.thunderSoon, appOpen)
+                if (a != null) announce(a)
+            }
+            if (MonitorState.online) UpdateChecker.maybeCheck(this, http)
+        } catch (_: InterruptedException) {
+            return
+        } catch (e: Exception) {
+            android.util.Log.w("LightningWatch", "check failed", e)
+        } finally {
+            // Close idle sockets now, while the radio is on anyway.
+            http.connectionPool.evictAll()
+            MonitorState.checking = false
+        }
+        if (stopped) return
+        MonitorState.checks++
+        MonitorState.bytesFetched = glm.bytesFetched.get()
+        updateOngoing()
+        schedule(next)
+        publish()
+    }
+
+    /** Distance that drives the schedule; zero in danger so checks stay frequent until it is over. */
+    private fun urgency(a: Assessment?): Double? = if (a?.level == Level.DANGER) 0.0 else a?.nearestKm
+
+    private fun readLightning(lat: Double, lon: Double) {
+        fun needFull(): Boolean = (urgency(MonitorState.assessment) ?: 1e9) <= Schedule.FULL_READ_KM
+
+        fun pass(full: Boolean) {
+            val now = System.currentTimeMillis()
+            for (f in glm.update(lon, watch.readStarts, full, now)) {
+                val near = ArrayList<Flash>()
+                for (i in f.lat.indices) {
+                    val la = f.lat[i].toDouble()
+                    val lo = f.lon[i].toDouble()
+                    if (Geo.distanceKm(lat, lon, la, lo) <= StormWatch.TRACK_KM) {
+                        // Flashes are spread over the file's 20 s; the middle is close enough.
+                        near.add(Flash(la, lo, f.startMillis + StormWatch.FILE_MS / 2))
+                    }
+                }
+                watch.add(f.startMillis, near)
+            }
         }
 
-        evaluateTrend(newBucket, oldBucket, now)
-        evaluateZone(nearest)
-        updateOngoing(nearest)
+        try {
+            val wasFull = needFull()
+            pass(wasFull)
+            MonitorState.online = true
+            assess(lat, lon)
+            // Sampling just found something close: read the whole half hour now.
+            if (!wasFull && needFull()) {
+                pass(true)
+                assess(lat, lon)
+            }
+        } catch (_: java.io.IOException) {
+            MonitorState.online = false
+            assess(lat, lon)
+        }
+    }
+
+    private fun assess(lat: Double, lon: Double) {
+        MonitorState.assessment = watch.assess(lat, lon, System.currentTimeMillis())
+        MonitorState.flashes = watch.flashes
+    }
+
+    private fun updateOutlook(lat: Double, lon: Double) {
+        val now = SystemClock.elapsedRealtime()
+        // NWS updates its forecast about hourly; after a failure wait a bit before asking again.
+        if (now - outlookAt < 60 * 60_000L || now - outlookTriedAt < 10 * 60_000L) return
+        outlookTriedAt = now
+        try {
+            MonitorState.outlook = nws.fetch(lat, lon, System.currentTimeMillis())
+            outlookAt = now
+        } catch (_: Exception) {
+            // Stale forecasts must not slow the checks down: unknown means "possible".
+            if (now - outlookAt > 3 * 60 * 60_000L) MonitorState.outlook = null
+        }
+    }
+
+    private fun publish() {
+        main.post { MonitorState.onChange?.invoke() }
+    }
+
+    private fun schedule(delayMs: Long) {
+        if (stopped) return
+        MonitorState.nextCheckMillis = System.currentTimeMillis() + delayMs
+        val am = getSystemService(AlarmManager::class.java)
+        val at = SystemClock.elapsedRealtime() + delayMs
+        if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
+            am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, alarmIntent(this))
+        } else {
+            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, alarmIntent(this))
+        }
+    }
+
+    // ---- Position ----
+
+    private fun setPosition(lat: Double, lon: Double) {
+        val old = MonitorState.lat
+        if (!old.isNaN() && Geo.distanceKm(old, MonitorState.lon, lat, lon) > 50) {
+            // Stored flashes were filtered around the old place.
+            watch.clear()
+            outlookAt = NEVER
+            outlookTriedAt = NEVER
+        }
+        MonitorState.lat = lat
+        MonitorState.lon = lon
+        MonitorState.placeName = Places.nearestLabel(this, lat, lon)
     }
 
     /**
-     * Storm-approach detection: compare the leading edge (10th-percentile
-     * strike distance) of the last 10 minutes against the 10 minutes before.
-     * A shrinking edge means the active lightning area is moving toward us.
+     * Cheapest position that is good enough. Lightning itself is only known
+     * to 8 km, so this reuses what other apps already asked for, then asks
+     * for a low-power fix, and turns GPS on only when nothing else answers.
      */
-    private fun evaluateTrend(newBucket: List<Double>, oldBucket: List<Double>, now: Long) {
-        if (newBucket.size < MIN_TREND_STRIKES || oldBucket.size < MIN_TREND_STRIKES) {
-            MonitorState.trendText = null
+    private fun updatePosition(appOpen: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        val maxAge = Schedule.locationMaxAgeMillis(urgency(MonitorState.assessment), appOpen)
+        if (now - positionAt < maxAge) return
+        if (!hasLocationPermission(this)) {
+            MonitorState.locationProblem = "Location permission is off"
             return
         }
-        val edgeNew = percentile10(newBucket)
-        val edgeOld = percentile10(oldBucket)
-        // Buckets are 10 min apart, so km shrunk per bucket * 6 = km/h
-        val speedKmh = (edgeOld - edgeNew) * 6.0
-        val trend: String
-        if (speedKmh >= TREND_MIN_KMH) {
-            val etaMin = (edgeNew / speedKmh * 60).toLong()
-            trend = "approaching at ~%.0f km/h · edge ~%.0f km".format(Locale.US, speedKmh, edgeNew) +
-                if (etaMin in 1..360) " · ETA ~$etaMin min" else ""
-            if (edgeNew <= APPROACH_NOTIFY_KM && speedKmh >= APPROACH_NOTIFY_KMH &&
-                zone < 2 && now - lastApproachNotif > APPROACH_COOLDOWN_MS
-            ) {
-                lastApproachNotif = now
-                alert(
-                    "⛈ Storm heading toward you",
-                    "Lightning leading edge ~%.0f km away, closing at ~%.0f km/h%s.".format(
-                        Locale.US, edgeNew, speedKmh,
-                        if (etaMin in 1..360) " — roughly $etaMin min out" else ""
-                    )
-                )
+        val lm = getSystemService(LocationManager::class.java)
+        if (!lm.isLocationEnabled) {
+            MonitorState.locationProblem = "Location is turned off on this phone"
+            return
+        }
+        fun age(l: Location) = now - l.elapsedRealtimeNanos / 1_000_000L
+        try {
+            val known = lm.getProviders(true).mapNotNull { lm.getLastKnownLocation(it) }
+                .filter { age(it) < maxAge && (!it.hasAccuracy() || it.accuracy < 5_000f) }
+                .minByOrNull { age(it) }
+            val fix = known ?: freshFix(lm, lowPower = true)
+                ?: if (now - positionAt > 30 * 60_000L) freshFix(lm, lowPower = false) else null
+            if (fix != null) {
+                setPosition(fix.latitude, fix.longitude)
+                Prefs.savePosition(this, fix.latitude, fix.longitude)
+                positionAt = now - age(fix).coerceAtLeast(0L)
+                MonitorState.locationProblem = null
+            } else if (now - positionAt > 60 * 60_000L) {
+                MonitorState.locationProblem =
+                    if (MonitorState.lat.isNaN()) "Can't find your location yet. Try near a window or outside."
+                    else "Using your last known location. Open the app to update it."
             }
-        } else if (speedKmh <= -TREND_MIN_KMH) {
-            trend = "moving away at ~%.0f km/h".format(Locale.US, -speedKmh)
+        } catch (_: SecurityException) {
+            MonitorState.locationProblem = "Location permission is off"
+        }
+    }
+
+    /** One position, waiting at most 20 s on the worker thread. */
+    private fun freshFix(lm: LocationManager, lowPower: Boolean): Location? {
+        val enabled = lm.getProviders(true)
+        val result = arrayOfNulls<Location>(1)
+        val latch = CountDownLatch(1)
+        val cancel = CancellationSignal()
+        val done: (Location?) -> Unit = { result[0] = it; latch.countDown() }
+        if (Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in enabled) {
+            val quality = if (lowPower) LocationRequest.QUALITY_LOW_POWER else LocationRequest.QUALITY_HIGH_ACCURACY
+            val req = LocationRequest.Builder(0L).setQuality(quality).setDurationMillis(20_000L).build()
+            lm.getCurrentLocation(LocationManager.FUSED_PROVIDER, req, cancel, mainExecutor, done)
         } else {
-            trend = "roughly stationary"
+            val provider = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
+                .filter { it in enabled }.let { if (lowPower) it.firstOrNull() else it.lastOrNull() } ?: return null
+            lm.getCurrentLocation(provider, cancel, mainExecutor, done)
         }
-        MonitorState.trendText = trend
-    }
-
-    private fun percentile10(dists: List<Double>): Double {
-        val sorted = dists.sorted()
-        return sorted[(sorted.size / 10).coerceAtMost(sorted.size - 1)]
-    }
-
-    private fun evaluateZone(nearestReported: Double) {
-        val watchKm = Prefs.rangeKm(this).toDouble()
-        // Err early: assume each flash is as close as its position error allows.
-        val nearest = if (nearestReported == Double.MAX_VALUE) nearestReported
-            else (nearestReported - POSITION_ERROR_KM).coerceAtLeast(0.0)
-        // 5/10 km hysteresis so the boundary doesn't flap
-        val z = when {
-            nearest <= ALERT_KM -> 2
-            zone == 2 && nearest <= ALERT_KM + 5 -> 2
-            nearest <= watchKm -> 1
-            zone >= 1 && nearest <= watchKm + 10 -> 1
-            else -> 0
-        }
-        if (z == zone) return
-        val old = zone
-        zone = z
-        val km = "%.0f".format(Locale.US, nearestReported)
-        val err = "±${POSITION_ERROR_KM.toInt()} km"
-        when {
-            z == 2 -> alert(
-                "⚡ Lightning within ${ALERT_KM.toInt()} km",
-                "Nearest flash ~$km km away ($err) — unsafe for water. Get out and stay out until 30 min after the last close strike."
-            )
-            z == 1 && old == 0 -> alert(
-                "Lightning within ${watchKm.toInt()} km",
-                "Nearest flash ~$km km away ($err). Storm in the area — keep an eye on it."
-            )
-            z == 1 && old == 2 -> alert(
-                "Lightning receding — beyond ${ALERT_KM.toInt()} km",
-                "Nearest flash in the last 30 min is ~$km km away ($err). Still within ${watchKm.toInt()} km."
-            )
-            z == 0 -> alert(
-                "All clear",
-                "No lightning within ${watchKm.toInt()} km for the last 30 minutes."
-            )
-        }
+        if (!latch.await(20, TimeUnit.SECONDS)) cancel.cancel()
+        return result[0]
     }
 
     // ---- Notifications ----
 
-    private fun openAppIntent(): PendingIntent = PendingIntent.getActivity(
-        this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
-    )
-
-    /**
-     * Zone-change state above still updates while muted; only the
-     * notification itself is suppressed by the user's settings.
-     */
-    private fun alert(title: String, text: String) {
-        if (!Prefs.alertsEnabled(this)) return
+    private fun announce(a: Assessment) {
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        if (Prefs.inQuietHours(this, hour)) return
+        val muted = !Prefs.alertsEnabled(this) || Prefs.inQuietHours(this, hour)
+        val range = if (Prefs.rangeEnabled(this)) Prefs.rangeKm(this).toDouble() else null
         val now = System.currentTimeMillis()
-        if (now - lastAlertAt < Prefs.cooldownMin(this) * 60_000L) return
-        lastAlertAt = now
-        val n = Notification.Builder(this, CHANNEL_ALERTS)
+        val kind = alerts.next(a, now, muted, Prefs.cooldownMin(this) * 60_000L, range) ?: return
+        val (title, text) = Wording.alert(kind, a, Units.forLocale())
+        val urgent = kind == AlertLogic.Kind.DANGER
+        val n = Notification.Builder(this, if (urgent) CHANNEL_DANGER else CHANNEL_HEADS_UP)
             .setSmallIcon(R.drawable.ic_notif)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
-            .setContentIntent(openAppIntent())
+            .setCategory(if (urgent) Notification.CATEGORY_ALARM else Notification.CATEGORY_STATUS)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(openApp(this))
             .setAutoCancel(true)
             .build()
         nm.notify(NOTIF_ALERT, n)
@@ -310,202 +368,115 @@ class MonitorService : Service() {
 
     private fun buildOngoing(text: String): Notification {
         val stop = PendingIntent.getService(
-            this, 1,
-            Intent(this, MonitorService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE
+            this, 1, Intent(this, MonitorService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE
         )
         return Notification.Builder(this, CHANNEL_STATUS)
             .setSmallIcon(R.drawable.ic_notif)
-            .setContentTitle("Lightning Watch — monitoring")
+            .setContentTitle("Watching for lightning")
             .setContentText(text)
             .setOngoing(true)
-            .setContentIntent(openAppIntent())
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openApp(this))
             .addAction(
-                Notification.Action.Builder(
-                    Icon.createWithResource(this, R.drawable.ic_notif), "Stop monitoring", stop
-                ).build()
+                Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_notif), "Turn off", stop).build()
             )
             .build()
     }
 
-    private fun updateOngoing(nearest: Double) {
-        val text = when {
-            MonitorState.userLat.isNaN() -> "Waiting for location…"
-            !MonitorState.feedLive && strikes.isEmpty() -> "Waiting for GOES lightning data…"
-            nearest == Double.MAX_VALUE -> "No lightning within ${TRACK_KM.toInt()} km (30 min)"
-            else -> "Nearest flash ~%.0f km (±8) · %d tracked · %s".format(
-                Locale.US, nearest, strikes.size,
-                when (zone) { 2 -> "UNSAFE zone"; 1 -> "watch zone"; else -> "clear" }
-            )
-        }
-        if (text != lastOngoingText) {
-            lastOngoingText = text
-            nm.notify(NOTIF_ONGOING, buildOngoing(text))
-        }
-    }
-
-    // ---- Location / weather (same sources as before) ----
-
-    private fun locate() {
-        val lm = getSystemService(LOCATION_SERVICE) as LocationManager
-        val provider = when {
-            Build.VERSION.SDK_INT >= 31 && lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) ->
-                LocationManager.FUSED_PROVIDER
-            lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
-            lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-            else -> {
-                MonitorState.locationStatus = "Location is turned off — enable it in quick settings"
-                return
-            }
-        }
-        MonitorState.locationStatus = "Locating…"
-        try {
-            lm.getCurrentLocation(provider, null, mainExecutor) { loc ->
-                val best = loc ?: lastKnown(lm)
-                if (best == null) {
-                    MonitorState.locationStatus = "No fix yet (try near a window or outside)"
-                    // One pending retry at most; the 1-min tick also calls locate()
-                    if (!locateRetryPending) {
-                        locateRetryPending = true
-                        handler.postDelayed(locateRetry, 15_000)
-                    }
-                } else {
-                    onLocation(best)
-                }
-            }
-        } catch (_: SecurityException) {
-            MonitorState.locationStatus = "Location permission missing"
-        }
-    }
-
-    private fun lastKnown(lm: LocationManager): Location? =
-        try {
-            lm.allProviders.mapNotNull { lm.getLastKnownLocation(it) }.maxByOrNull { it.time }
-        } catch (_: SecurityException) {
-            null
-        }
-
-    private fun onLocation(loc: Location) {
-        val moved = MonitorState.userLat.isNaN() ||
-            haversineKm(MonitorState.userLat, MonitorState.userLon, loc.latitude, loc.longitude) > 1.0
-        MonitorState.userLat = loc.latitude
-        MonitorState.userLon = loc.longitude
-        glm.userLon = loc.longitude
-        MonitorState.locationStatus = null
-        if (moved) {
-            MonitorState.placeName = Places.nearestLabel(this, loc.latitude, loc.longitude)
-            fetchWind()
-        }
-        recompute()
-    }
-
-    private fun fetchWind() {
-        val lat = MonitorState.userLat
-        val lon = MonitorState.userLon
-        if (lat.isNaN()) return
-        val url = "https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f".format(Locale.US, lat, lon) +
-            "&current=wind_speed_10m,wind_gusts_10m,wind_direction_10m&wind_speed_unit=kmh"
-        if (backedOff("open-meteo")) return
-        http.newCall(Request.Builder().url(url).build()).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {}
-
-            override fun onResponse(call: Call, response: Response) {
-                response.use {
-                    if (rateLimited("open-meteo", it)) return
-                    val body = it.body?.string() ?: return
-                    try {
-                        val current = JSONObject(body).getJSONObject("current")
-                        val speed = current.getDouble("wind_speed_10m")
-                        val gusts = current.getDouble("wind_gusts_10m")
-                        val dir = current.getDouble("wind_direction_10m")
-                        MonitorState.windText = "%.0f km/h (%.0f mph) from %s (%.0f°)\ngusts %.0f km/h (%.0f mph)"
-                            .format(
-                                Locale.US, speed, speed * 0.621371, compass(dir), dir,
-                                gusts, gusts * 0.621371
-                            )
-                        MonitorState.windFromDeg = dir
-                        MonitorState.windMapLabel = "%.0f km/h from %s".format(Locale.US, speed, compass(dir))
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-        })
-    }
-
-    private fun compass(deg: Double): String {
-        val points = arrayOf(
-            "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
-            "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"
-        )
-        return points[(((deg % 360) + 360) % 360 / 22.5 + 0.5).toInt() % 16]
-    }
-
-    private fun fetchRadar() {
-        if (backedOff("rainviewer")) return
-        http.newCall(
-            Request.Builder().url("https://api.rainviewer.com/public/weather-maps.json").build()
-        ).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {}
-
-            override fun onResponse(call: Call, response: Response) {
-                response.use {
-                    if (rateLimited("rainviewer", it)) return
-                    val body = it.body?.string() ?: return
-                    try {
-                        val json = JSONObject(body)
-                        val host = json.getString("host")
-                        val past = json.getJSONObject("radar").getJSONArray("past")
-                        val frame = past.getJSONObject(past.length() - 1)
-                        MonitorState.radarTemplate =
-                            host + frame.getString("path") + "/256/{z}/{x}/{y}/4/1_1.png"
-                        MonitorState.radarTimeMillis = frame.getLong("time") * 1000L
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-        })
-    }
-
-    // ---- Rate limiting ----
-
-    private fun backedOff(api: String): Boolean =
-        synchronized(backoffUntil) { System.currentTimeMillis() < (backoffUntil[api] ?: 0L) }
-
-    /** On 429/503, honour Retry-After (default 10 min) before calling [api] again. */
-    private fun rateLimited(api: String, response: Response): Boolean {
-        if (response.code != 429 && response.code != 503) return !response.isSuccessful
-        val retrySec = response.header("Retry-After")?.trim()?.toLongOrNull() ?: 600L
-        synchronized(backoffUntil) {
-            backoffUntil[api] = System.currentTimeMillis() + retrySec.coerceIn(60L, 3600L) * 1000L
-        }
-        return true
+    private fun updateOngoing() {
+        val text = Wording.ongoing(MonitorState.assessment, MonitorState.locationProblem, Units.forLocale())
+        if (text == ongoingText) return
+        ongoingText = text
+        nm.notify(NOTIF_ONGOING, buildOngoing(text))
     }
 
     companion object {
-        const val ACTION_REFRESH = "com.honeybadger.lightningwatch.REFRESH"
         const val ACTION_STOP = "com.honeybadger.lightningwatch.STOP"
-        const val CHANNEL_STATUS = "monitor"
-        const val CHANNEL_ALERTS = "alerts"
-        const val NOTIF_ONGOING = 1
-        const val NOTIF_ALERT = 2
-        const val ALERT_KM = 30.0
-        /** GOES GLM flash positions can be off by about this much. */
-        const val POSITION_ERROR_KM = 8.0
-        const val TRACK_KM = 300.0
-        const val WINDOW_MS = 30 * 60_000L
-        const val MIN_TREND_STRIKES = 8      // per 10-min bucket, else trend too noisy
-        const val TREND_MIN_KMH = 8.0        // slower than this reads as stationary
-        const val APPROACH_NOTIFY_KM = 150.0
-        const val APPROACH_NOTIFY_KMH = 15.0
-        const val APPROACH_COOLDOWN_MS = 20 * 60_000L
+        private const val CHANNEL_STATUS = "monitor"
+        private const val CHANNEL_DANGER = "danger"
+        private const val CHANNEL_HEADS_UP = "heads_up"
+        private const val NOTIF_ONGOING = 1
+        private const val NOTIF_ALERT = 2
+        private const val NOTIF_RESUME = 4
+        private const val NEVER = Long.MIN_VALUE / 2
 
-        fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
-            val r = 6371.0
-            val dLat = Math.toRadians(lat2 - lat1)
-            val dLon = Math.toRadians(lon2 - lon1)
-            val a = sin(dLat / 2) * sin(dLat / 2) +
-                cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2) * sin(dLon / 2)
-            return 2 * r * asin(sqrt(min(1.0, a)))
+        /** The running service, if any; same process only. */
+        @Volatile private var instance: MonitorService? = null
+
+        fun start(ctx: Context) {
+            ctx.startForegroundService(Intent(ctx, MonitorService::class.java))
+        }
+
+        /** Check right away, e.g. because the app was opened. */
+        fun checkNow() {
+            instance?.requestCheck()
+        }
+
+        fun hasLocationPermission(ctx: Context): Boolean =
+            ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                ctx.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+        private fun alarmIntent(ctx: Context): PendingIntent = PendingIntent.getBroadcast(
+            ctx, 0, Intent(ctx, WakeReceiver::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+
+        private fun openApp(ctx: Context): PendingIntent = PendingIntent.getActivity(
+            ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+
+        private fun createChannels(nm: NotificationManager) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_DANGER, "Danger: lightning close by", NotificationManager.IMPORTANCE_HIGH).apply {
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 600, 200, 600, 200, 600)
+                }
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_HEADS_UP, "Storm on the way, all clear", NotificationManager.IMPORTANCE_HIGH)
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_STATUS, "Running in the background", NotificationManager.IMPORTANCE_LOW).apply {
+                    setShowBadge(false)
+                }
+            )
+            nm.deleteNotificationChannel("alerts") // used before 3.0
+        }
+
+        /** Called from the background; if Android refuses, tell the user instead of failing silently. */
+        fun resume(ctx: Context) {
+            if (!Prefs.monitoring(ctx) || !Prefs.welcomed(ctx)) return
+            try {
+                start(ctx)
+            } catch (_: Exception) {
+                val nm = ctx.getSystemService(NotificationManager::class.java)
+                createChannels(nm)
+                nm.notify(
+                    NOTIF_RESUME,
+                    Notification.Builder(ctx, CHANNEL_HEADS_UP)
+                        .setSmallIcon(R.drawable.ic_notif)
+                        .setContentTitle("Not watching for lightning")
+                        .setContentText("Tap to start watching again.")
+                        .setContentIntent(openApp(ctx))
+                        .setAutoCancel(true)
+                        .build()
+                )
+            }
+        }
+    }
+
+    /** Alarm target. The system keeps the phone awake until this returns, by which time we hold the wake lock. */
+    class WakeReceiver : BroadcastReceiver() {
+        override fun onReceive(ctx: Context, intent: Intent) {
+            instance?.requestCheck() ?: resume(ctx)
+        }
+    }
+
+    /** Pick up again after a reboot or an app update. */
+    class BootReceiver : BroadcastReceiver() {
+        override fun onReceive(ctx: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+                resume(ctx)
+            }
         }
     }
 }

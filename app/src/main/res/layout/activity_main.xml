@@ -4,221 +4,171 @@
     android:layout_height="match_parent"
     android:background="#0B0F14"
     android:fillViewport="true"
-    android:keepScreenOn="true">
+    android:fitsSystemWindows="true">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="20dp">
+        android:padding="16dp">
 
-        <TextView
-            android:id="@+id/waterBanner"
+        <LinearLayout
+            android:id="@+id/statusCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="#37474F"
-            android:gravity="center"
-            android:padding="22dp"
-            android:text="WATER SAFETY: CHECKING…"
-            android:textColor="#FFFFFF"
-            android:textSize="22sp"
-            android:textStyle="bold" />
+            android:accessibilityLiveRegion="polite"
+            android:background="@drawable/card"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:paddingHorizontal="20dp"
+            android:paddingVertical="28dp">
 
-        <TextView
-            android:id="@+id/waterDetail"
+            <TextView
+                android:id="@+id/statusTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:textColor="#FFFFFF"
+                android:textSize="28sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/statusDetail"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:paddingTop="8dp"
+                android:textColor="#FFFFFF"
+                android:textSize="17sp" />
+        </LinearLayout>
+
+        <!-- Shown only when something needs the user: one problem, one button. -->
+        <LinearLayout
+            android:id="@+id/fixCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center"
-            android:paddingTop="8dp"
-            android:paddingBottom="20dp"
-            android:text="Waiting for data…"
-            android:textColor="#B0BEC5"
-            android:textSize="14sp" />
+            android:layout_marginTop="12dp"
+            android:background="@drawable/card_dark"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="14dp"
+            android:visibility="gone">
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="NEAREST LIGHTNING"
-            android:textColor="#78909C"
-            android:textSize="12sp"
-            android:letterSpacing="0.1" />
+            <TextView
+                android:id="@+id/fixText"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:textColor="#FFE082"
+                android:textSize="15sp" />
 
-        <TextView
-            android:id="@+id/strikeDistance"
+            <Button
+                android:id="@+id/fixButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:backgroundTint="#1E88E5"
+                android:text="Fix"
+                android:textColor="#FFFFFF" />
+        </LinearLayout>
+
+        <Switch
+            android:id="@+id/monitorSwitch"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingTop="4dp"
-            android:text="—"
-            android:textColor="#FFD531"
-            android:textSize="40sp"
-            android:textStyle="bold" />
+            android:layout_marginTop="12dp"
+            android:background="@drawable/card_dark"
+            android:minHeight="56dp"
+            android:paddingHorizontal="16dp"
+            android:text="Watch for lightning"
+            android:textColor="#ECEFF1"
+            android:textSize="17sp" />
 
-        <TextView
-            android:id="@+id/strikeDetail"
+        <LinearLayout
+            android:id="@+id/forecastCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingBottom="20dp"
-            android:text="Listening for strikes…"
-            android:textColor="#B0BEC5"
-            android:textSize="14sp" />
+            android:layout_marginTop="12dp"
+            android:background="@drawable/card_dark"
+            android:orientation="vertical"
+            android:padding="16dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Chance of lightning near you"
+                android:textColor="#B0BEC5"
+                android:textSize="15sp" />
+
+            <LinearLayout
+                android:id="@+id/forecastBars"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:baselineAligned="false"
+                android:orientation="horizontal"
+                android:paddingTop="10dp" />
+        </LinearLayout>
 
         <TextView
-            android:layout_width="wrap_content"
+            android:id="@+id/facts"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="MAP · RADAR (red ring 30 km, orange 100 km)"
-            android:textColor="#78909C"
-            android:textSize="12sp"
-            android:letterSpacing="0.1" />
+            android:layout_marginTop="12dp"
+            android:background="@drawable/card_dark"
+            android:lineSpacingMultiplier="1.25"
+            android:padding="16dp"
+            android:textColor="#ECEFF1"
+            android:textSize="16sp" />
 
         <WebView
             android:id="@+id/mapView"
             android:layout_width="match_parent"
             android:layout_height="360dp"
-            android:layout_marginTop="6dp" />
+            android:layout_marginTop="12dp"
+            android:contentDescription="Map of recent lightning and rain around you" />
 
         <TextView
-            android:id="@+id/radarInfo"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingTop="6dp"
-            android:paddingBottom="20dp"
-            android:text="Loading radar…"
-            android:textColor="#B0BEC5"
-            android:textSize="14sp" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="YOUR LOCATION"
-            android:textColor="#78909C"
-            android:textSize="12sp"
-            android:letterSpacing="0.1" />
-
-        <TextView
-            android:id="@+id/locationText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingTop="4dp"
-            android:paddingBottom="20dp"
-            android:text="Locating…"
-            android:textColor="#ECEFF1"
-            android:textSize="18sp" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="WIND"
-            android:textColor="#78909C"
-            android:textSize="12sp"
-            android:letterSpacing="0.1" />
-
-        <TextView
-            android:id="@+id/windText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingTop="4dp"
-            android:paddingBottom="20dp"
-            android:text="—"
-            android:textColor="#ECEFF1"
-            android:textSize="18sp" />
+            android:text="Dots are lightning: yellow is new, brown is up to 30 minutes old. Inside the red ring is danger. Colors show rain."
+            android:textColor="#90A4AE"
+            android:textSize="13sp" />
 
         <Button
-            android:id="@+id/refreshButton"
+            android:id="@+id/settingsButton"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:backgroundTint="#1E88E5"
-            android:text="Refresh location + wind"
-            android:textColor="#FFFFFF" />
-
-        <Button
-            android:id="@+id/notifSettingsButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:backgroundTint="#37474F"
-            android:text="⚙ Notification settings ▾"
+            android:layout_marginTop="12dp"
+            android:backgroundTint="#263238"
+            android:text="Settings"
             android:textColor="#FFFFFF" />
 
         <LinearLayout
-            android:id="@+id/notifSettingsPanel"
+            android:id="@+id/settingsPanel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:background="@drawable/card_dark"
             android:orientation="vertical"
-            android:background="#121A22"
-            android:padding="14dp"
+            android:padding="16dp"
             android:visibility="gone">
 
             <Switch
                 android:id="@+id/alertsSwitch"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Alert notifications"
+                android:minHeight="48dp"
+                android:text="Send me alerts"
                 android:textColor="#ECEFF1"
                 android:textSize="16sp" />
-
-            <Switch
-                android:id="@+id/updatesSwitch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingTop="10dp"
-                android:text="Tell me when an update is available (checks GitHub once a day)"
-                android:textColor="#ECEFF1"
-                android:textSize="16sp" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:paddingTop="14dp"
-                android:text="MINIMUM DELAY BETWEEN ALERTS"
-                android:textColor="#78909C"
-                android:textSize="12sp"
-                android:letterSpacing="0.1" />
-
-            <TextView
-                android:id="@+id/cooldownValue"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:paddingTop="4dp"
-                android:text="No delay"
-                android:textColor="#ECEFF1"
-                android:textSize="16sp" />
-
-            <SeekBar
-                android:id="@+id/cooldownSlider"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingTop="6dp" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:paddingTop="14dp"
-                android:text="ALERT RANGE (strikes inside get alerts)"
-                android:textColor="#78909C"
-                android:textSize="12sp"
-                android:letterSpacing="0.1" />
-
-            <TextView
-                android:id="@+id/rangeValue"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:paddingTop="4dp"
-                android:text="100 km (62 mi)"
-                android:textColor="#ECEFF1"
-                android:textSize="16sp" />
-
-            <SeekBar
-                android:id="@+id/rangeSlider"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingTop="6dp" />
 
             <Switch
                 android:id="@+id/quietSwitch"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:paddingTop="14dp"
-                android:text="Quiet hours (mute alerts)"
+                android:minHeight="48dp"
+                android:text="Quiet hours (no alerts at all)"
                 android:textColor="#ECEFF1"
                 android:textSize="16sp" />
 
@@ -226,55 +176,110 @@
                 android:id="@+id/quietRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
                 <Spinner
                     android:id="@+id/quietStartSpinner"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1" />
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:contentDescription="Quiet hours start" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:paddingHorizontal="10dp"
-                    android:text="→"
+                    android:text="to"
                     android:textColor="#ECEFF1"
-                    android:textSize="18sp" />
+                    android:textSize="16sp" />
 
                 <Spinner
                     android:id="@+id/quietEndSpinner"
                     android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:contentDescription="Quiet hours end" />
+            </LinearLayout>
+
+            <Switch
+                android:id="@+id/rangeSwitch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="Also alert for any lightning within:"
+                android:textColor="#ECEFF1"
+                android:textSize="16sp" />
+
+            <LinearLayout
+                android:id="@+id/rangeRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <SeekBar
+                    android:id="@+id/rangeSlider"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:contentDescription="Alert distance" />
+
+                <TextView
+                    android:id="@+id/rangeValue"
+                    android:layout_width="84dp"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1" />
+                    android:gravity="end"
+                    android:textColor="#ECEFF1"
+                    android:textSize="16sp" />
             </LinearLayout>
 
             <TextView
-                android:id="@+id/quietHint"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:paddingTop="6dp"
-                android:text="Ranges can wrap past midnight, e.g. 20:00 → 10:00."
-                android:textColor="#546E7A"
-                android:textSize="12sp" />
+                android:paddingTop="10dp"
+                android:text="Shortest time between less urgent alerts (danger alerts always come at once)"
+                android:textColor="#ECEFF1"
+                android:textSize="16sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <SeekBar
+                    android:id="@+id/cooldownSlider"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:contentDescription="Shortest time between alerts" />
+
+                <TextView
+                    android:id="@+id/cooldownValue"
+                    android:layout_width="84dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="end"
+                    android:textColor="#ECEFF1"
+                    android:textSize="16sp" />
+            </LinearLayout>
+
+            <Switch
+                android:id="@+id/updatesSwitch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="Tell me about new versions"
+                android:textColor="#ECEFF1"
+                android:textSize="16sp" />
         </LinearLayout>
 
         <TextView
-            android:id="@+id/connStatus"
+            android:id="@+id/about"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingTop="16dp"
-            android:text="○ Connecting to lightning network…"
-            android:textColor="#78909C"
+            android:textColor="#90A4AE"
             android:textSize="13sp" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingTop="16dp"
-            android:text="Lightning: NOAA GOES-19/GOES-18 Geostationary Lightning Mapper (public domain; positions ±8 km, so alerts trigger 8 km early). Radar: RainViewer. Map: Natural Earth (public domain, stored on the phone). Wind: Open-Meteo. Not affiliated with or endorsed by NOAA. Safety rule: stay out of water if lightning struck within 30 km (19 mi) in the last 30 minutes. Alerts: strikes entering your alert range, entering 30 km, all-clear after 30 min quiet, and storms moving toward you (lightning leading edge closing at 15+ km/h inside 150 km). Tune or mute alerts under ⚙ Notification settings. Monitoring runs in the background until you tap Stop on its notification. No data source is perfect — when in doubt, get out."
-            android:textColor="#546E7A"
-            android:textSize="12sp" />
     </LinearLayout>
 </ScrollView>

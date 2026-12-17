@@ -40,9 +40,9 @@ object Places {
             if (d < bestD) { bestD = d; best = p }
         }
         val p = best ?: return null
-        val km = MonitorService.haversineKm(lat, lon, p.lat, p.lon)
+        val km = Geo.distanceKm(lat, lon, p.lat, p.lon)
         if (km > 80) return null
         val where = if (p.region.isNotEmpty()) "${p.name}, ${p.region}" else p.name
-        return if (km < 5) where else "%.0f km from %s".format(java.util.Locale.US, km, where)
+        return if (km < 5) where else "${Units.forLocale().distance(km)} from $where"
     }
 }

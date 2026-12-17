@@ -59,6 +59,72 @@ public final class GlmReader {
     }
 
     /**
+     * Remembers which byte ranges recent files had in common. NOAA writes
+     * every file with the same software, so nearly all the metadata sits at
+     * the same offsets each time; fetching those ranges up front cuts a read
+     * from nine round trips to about three. A wrong guess only wastes a few
+     * KB, because ranges are just cached bytes that the reader still parses.
+     */
+    public static final class Layout {
+        private static final int MERGE_GAP = 2048;
+        /** Metadata ends about here; beyond it offsets vary and could be past the end of a small file. */
+        private static final long LIMIT = 150_000;
+        private TreeMap<Long, Long> previous;
+        private TreeMap<Long, Long> stable = new TreeMap<>();
+
+        /** Ranges to fetch first, as {offset, length}; empty until two files have been read. */
+        synchronized List<long[]> guess() {
+            List<long[]> out = new ArrayList<>();
+            for (Map.Entry<Long, Long> e : stable.entrySet()) {
+                if (e.getValue() > LIMIT) continue;
+                long[] last = out.isEmpty() ? null : out.get(out.size() - 1);
+                if (last != null && e.getKey() - (last[0] + last[1]) <= MERGE_GAP) {
+                    last[1] = Math.max(last[1], e.getValue() - last[0]);
+                } else {
+                    out.add(new long[]{e.getKey(), e.getValue() - e.getKey()});
+                }
+            }
+            return out;
+        }
+
+        /** True once {@link #guess} has something to offer. */
+        public synchronized boolean known() {
+            return !stable.isEmpty();
+        }
+
+        synchronized void learn(TreeMap<Long, Long> reads) {
+            // Merge overlapping reads first.
+            TreeMap<Long, Long> touched = new TreeMap<>();
+            for (Map.Entry<Long, Long> e : reads.entrySet()) {
+                Map.Entry<Long, Long> last = touched.lastEntry();
+                if (last != null && e.getKey() <= last.getValue()) {
+                    touched.put(last.getKey(), Math.max(last.getValue(), e.getValue()));
+                } else {
+                    touched.put(e.getKey(), e.getValue());
+                }
+            }
+            if (previous != null) {
+                TreeMap<Long, Long> both = new TreeMap<>();
+                for (Map.Entry<Long, Long> e : touched.entrySet()) {
+                    for (Map.Entry<Long, Long> p : previous.entrySet()) {
+                        long a = Math.max(e.getKey(), p.getKey());
+                        long b = Math.min(e.getValue(), p.getValue());
+                        if (a < b) both.put(a, b);
+                    }
+                }
+                stable = both;
+            }
+            previous = touched;
+        }
+
+        /** Drop the guesses, e.g. after a read that used them failed. */
+        public synchronized void forget() {
+            previous = null;
+            stable = new TreeMap<>();
+        }
+    }
+
+    /**
      * Caches fetched ranges and rounds small reads up to {@code minFetch}
      * bytes, so walking one structure costs one request, not dozens.
      */
@@ -66,13 +132,39 @@ public final class GlmReader {
         private final Source inner;
         private final int minFetch;
         private final TreeMap<Long, byte[]> cache = new TreeMap<>();
+        private final TreeMap<Long, Long> touched = new TreeMap<>();
+        private final Layout layout;
         public int requests = 0;
         public int roundTrips = 0;
         public long bytesFetched = 0;
 
         public CachingSource(Source inner, int minFetch) {
+            this(inner, minFetch, null);
+        }
+
+        public CachingSource(Source inner, int minFetch, Layout layout) {
             this.inner = inner;
             this.minFetch = minFetch;
+            this.layout = layout;
+        }
+
+        /** Fetch what recent files had in common, in one batch. Call before parsing. */
+        public void warmUp() throws IOException {
+            List<long[]> guess = layout.guess();
+            if (guess.isEmpty()) return;
+            long[] o = new long[guess.size()];
+            int[] l = new int[guess.size()];
+            for (int i = 0; i < o.length; i++) {
+                o[i] = guess.get(i)[0];
+                l[i] = (int) guess.get(i)[1];
+            }
+            prefetch(o, l);
+            touched.clear();
+        }
+
+        /** Call after a file parsed cleanly, so the next one can be read faster. */
+        public void learn() {
+            layout.learn(touched);
         }
 
         private byte[] cached(long offset, int len) {
@@ -91,6 +183,7 @@ public final class GlmReader {
 
         @Override
         public byte[] read(long offset, int len) throws IOException {
+            touched.merge(offset, offset + len, Math::max);
             byte[] hit = cached(offset, len);
             if (hit != null) return hit;
             prefetch(new long[]{offset}, new int[]{len});
@@ -112,6 +205,7 @@ public final class GlmReader {
 
         /** Fetches every range not already cached, in one batch. */
         public void prefetch(long[] offsets, int[] lens) throws IOException {
+            for (int i = 0; i < offsets.length; i++) touched.merge(offsets[i], offsets[i] + lens[i], Math::max);
             List<Long> offs = new ArrayList<>();
             List<Integer> ls = new ArrayList<>();
             for (int i = 0; i < offsets.length; i++) {

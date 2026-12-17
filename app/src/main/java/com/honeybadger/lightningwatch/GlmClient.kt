@@ -1,248 +1,175 @@
 package com.honeybadger.lightningwatch
 
-import android.os.Handler
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
-import java.util.Calendar
-import java.util.TimeZone
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
+import java.util.Locale
+import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.random.Random
 
 /**
  * Lightning flashes from NOAA's GOES Geostationary Lightning Mapper (GLM),
- * read straight from NOAA's public open-data buckets on AWS (no key, no
- * account, public-domain data; NOAA pays for the bandwidth).
+ * read straight from NOAA's public open-data buckets (no key, no account,
+ * no restriction on use, alerts included).
  *
- * A new GLM-L2-LCFA file appears every 20 s per satellite. [GlmReader] pulls
- * only the flash lat/lon/quality arrays (~20 KB) out of each ~300 KB file
- * with range requests.
- *
- * Two modes, chosen by the caller via [active]:
- *  - quiet:  every 60 s, read the newest file only (samples 1/3 of the time;
- *            storms flash many times a minute, so one shows up quickly)
- *  - active: every 20 s, read every new file (full coverage while a storm
- *            is in range)
- *
- * GLM positions are good to roughly 8 km; see [MonitorService.POSITION_ERROR_KM].
+ * A new file appears every 20 s. [GlmReader] pulls only the flash positions
+ * (~17 KB) out of each ~250 KB file. This class does nothing on its own: the
+ * service calls [update] when it wakes up, everything is fetched in one
+ * short parallel burst, and the radio can go back to sleep.
  */
-class GlmClient(
-    private val mainHandler: Handler,
-    /** Runs on the worker thread; only accepted flashes are posted to the main thread. */
-    private val accept: (lat: Double, lon: Double) -> Boolean,
-    private val onFlash: (lat: Double, lon: Double, timeMillis: Long) -> Unit,
-    private val onStatus: (ok: Boolean, satellite: String, dataTimeMillis: Long) -> Unit,
-) {
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
-    private val worker = Executors.newSingleThreadScheduledExecutor { r ->
-        Thread(r, "glm").apply { isDaemon = true }
-    }
-    private var pending: ScheduledFuture<*>? = null
-    @Volatile private var stopped = true
+class GlmClient(base: OkHttpClient) {
 
-    /** Read every file (storm nearby) instead of sampling one a minute. */
-    @Volatile var active = false
+    class FlashFile(val startMillis: Long, val lat: FloatArray, val lon: FloatArray)
 
-    /** Longitude used to pick GOES-East vs GOES-West; NaN until known. */
-    @Volatile var userLon = Double.NaN
+    private val http = base.newBuilder().dispatcher(okhttp3.Dispatcher().apply {
+        maxRequests = 32
+        maxRequestsPerHost = 32
+    }).build()
+    private val layout = GlmReader.Layout()
+    private var lastBucket = ""
+    val bytesFetched = AtomicLong()
 
-    /** Flashes seen in all files read (quality-checked, before distance filtering). */
-    @Volatile var flashesSeenTotal = 0L
-        private set
-    @Volatile var bytesFetchedTotal = 0L
-        private set
-
-    private var lastKey: String? = null
-    private var lastBucket: String? = null
-    private var failures = 0
-
-    fun start() {
-        if (!stopped) return
-        stopped = false
-        schedule(0)
-    }
-
-    fun stop() {
-        stopped = true
-        pending?.cancel(false)
-    }
-
-    /** Ask for a poll soon (e.g. just switched to active mode). */
-    fun pollSoon() {
-        if (stopped) return
-        pending?.cancel(false)
-        schedule(500)
-    }
-
-    private fun schedule(delayMs: Long) {
-        if (stopped) return
-        pending = worker.schedule({ tick() }, delayMs, TimeUnit.MILLISECONDS)
-    }
-
-    private fun tick() {
-        if (stopped) return
-        val lon = userLon
-        if (lon.isNaN()) {
-            schedule(5_000)
-            return
-        }
-        // GOES-East (GOES-19, 75.2W) vs GOES-West (GOES-18, 137.0W); split
-        // near the middle of their overlap.
-        val (bucket, sat) = if (lon > -106.0) "noaa-goes19" to "GOES-19" else "noaa-goes18" to "GOES-18"
+    /**
+     * Reads what [Schedule.pick] selects. Files that fail are left out, so
+     * the next call tries them again; throws only if nothing could be read.
+     */
+    fun update(lon: Double, read: Set<Long>, full: Boolean, now: Long): List<FlashFile> {
+        val bucket = bucketFor(lon)
         if (bucket != lastBucket) {
+            layout.forget()
             lastBucket = bucket
-            lastKey = null
         }
-        try {
-            val keys = newKeys(bucket)
-            val toRead = when {
-                keys.isEmpty() -> emptyList()
-                lastKey == null || !active -> listOf(keys.last())
-                else -> keys.takeLast(6)  // catch up at most 2 min after a gap
-            }
-            var newest = 0L
-            for (key in toRead) {
-                readFile(bucket, key)
-                lastKey = key
-                newest = maxOf(newest, startTimeMillis(key))
-            }
-            if (keys.isNotEmpty()) lastKey = keys.last()
-            failures = 0
-            if (newest != 0L) {
-                mainHandler.post { onStatus(true, sat, newest + 20_000) }
-            }
-            schedule(if (active) 20_000 else 60_000)
-        } catch (e: Exception) {
-            failures++
-            mainHandler.post { onStatus(false, sat, 0L) }
-            // 20 s, 40 s, 80 s ... capped at 5 min, +/-25% jitter
-            val base = (20_000L shl (failures - 1).coerceIn(0, 4)).coerceAtMost(300_000L)
-            schedule((base * (0.75 + Random.nextDouble() * 0.5)).toLong())
+        val windowStart = now - StormWatch.WINDOW_MS - StormWatch.FILE_MS
+        // Sampling only needs files newer than the last one read.
+        val from = if (full) windowStart else maxOf(windowStart, read.maxOrNull() ?: 0L)
+        val keys = list(bucket, from, now)
+        val chosen = Schedule.pick(keys.keys.toList(), read, full, now)
+        if (chosen.isEmpty()) return emptyList()
+
+        val out = ArrayList<FlashFile>()
+        var error: IOException? = null
+        fun attempt(block: () -> FlashFile) {
+            try { out.add(block()) } catch (e: IOException) { error = e }
         }
+        // The first two teach the reader the file layout; the rest go in parallel.
+        val first = if (layout.known()) 0 else minOf(2, chosen.size)
+        for (t in chosen.take(first)) attempt { readFile(bucket, keys.getValue(t), t) }
+        val rest = chosen.drop(first)
+        if (rest.isNotEmpty()) {
+            val pool = Executors.newFixedThreadPool(minOf(6, rest.size))
+            try {
+                val jobs = rest.map { t -> pool.submit(Callable { readFile(bucket, keys.getValue(t), t) }) }
+                for (j in jobs) attempt {
+                    try {
+                        j.get()
+                    } catch (e: ExecutionException) {
+                        throw e.cause as? IOException ?: IOException(e.cause)
+                    }
+                }
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+        if (out.isEmpty()) throw error ?: IOException("no data")
+        return out
     }
 
-    /** Keys newer than [lastKey], oldest first, from the current (and previous) hour. */
-    private fun newKeys(bucket: String): List<String> {
-        val now = System.currentTimeMillis()
-        val prefixes = listOf(hourPrefix(now - 3_600_000L), hourPrefix(now)).distinct()
-        val out = ArrayList<String>()
-        for (prefix in prefixes) {
-            val last = lastKey
-            // Only look at the previous hour if we're catching up from it.
-            if (prefix != prefixes.last() && (last == null || !last.startsWith(prefix))) continue
+    /** Start time -> key for every file that started after [from]. */
+    private fun list(bucket: String, from: Long, now: Long): Map<Long, String> {
+        val out = HashMap<Long, String>()
+        for (prefix in setOf(hourPrefix(from), hourPrefix(now))) {
             var url = "https://$bucket.s3.amazonaws.com/?list-type=2&prefix=$prefix"
-            // Keys sort by start time, so a synthetic key from 2 min ago keeps
-            // the first listing small instead of returning the whole hour.
-            val after = when {
-                last != null && last.startsWith(prefix) -> last
-                last == null -> syntheticKey(prefix, bucket, now - 120_000L)
-                else -> null
+            // Keys sort by time, so start the listing where we left off.
+            if (prefix == hourPrefix(from)) url += "&start-after=" + keyAt(bucket, from + 1_000)
+            for (m in KEY_RE.findAll(String(get(url), Charsets.UTF_8))) {
+                val key = m.groupValues[1]
+                startMillis(key)?.let { out[it] = key }
             }
-            if (after != null) url += "&start-after=$after"
-            val body = get(url, null)
-            KEY_RE.findAll(String(body, Charsets.UTF_8)).forEach { out.add(it.groupValues[1]) }
         }
-        return out.filter { it.endsWith(".nc") }.sorted()
+        return out
     }
 
-    private fun hourPrefix(millis: Long): String {
-        val c = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-        c.timeInMillis = millis
-        return "GLM-L2-LCFA/%04d/%03d/%02d/".format(
-            java.util.Locale.US, c.get(Calendar.YEAR), c.get(Calendar.DAY_OF_YEAR), c.get(Calendar.HOUR_OF_DAY)
-        )
-    }
-
-    /** "<prefix>OR_GLM-L2-LCFA_G19_sYYYYDDDHHMMSS0", or null if [millis] is in another hour. */
-    private fun syntheticKey(prefix: String, bucket: String, millis: Long): String? {
-        if (hourPrefix(millis) != prefix) return null
-        val c = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-        c.timeInMillis = millis
-        val sid = if (bucket == "noaa-goes19") "G19" else "G18"
-        return prefix + "OR_GLM-L2-LCFA_${sid}_s%04d%03d%02d%02d%02d0".format(
-            java.util.Locale.US, c.get(Calendar.YEAR), c.get(Calendar.DAY_OF_YEAR),
-            c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), c.get(Calendar.SECOND)
-        )
-    }
-
-    private fun readFile(bucket: String, key: String) {
+    private fun readFile(bucket: String, key: String, start: Long): FlashFile {
         val url = "https://$bucket.s3.amazonaws.com/$key"
-        val source = GlmReader.CachingSource(RangeSource(url), 1024)
-        val flashes = GlmReader(source).readFlashes()
-        bytesFetchedTotal += source.bytesFetched
-        // Flash times within the file are spread over its 20 s; the file
-        // midpoint is plenty for a 30-minute window.
-        val t = startTimeMillis(key) + 10_000L
-        for (i in flashes.lat.indices) {
-            if (flashes.quality[i].toInt() != 0) continue
-            val lat = flashes.lat[i].toDouble()
-            val lon = flashes.lon[i].toDouble()
-            if (lat.isNaN() || lon.isNaN()) continue
-            flashesSeenTotal++
-            if (accept(lat, lon)) mainHandler.post { onFlash(lat, lon, t) }
+        val flashes = try {
+            parse(url, true)
+        } catch (_: IOException) {
+            layout.forget()
+            parse(url, false)
+        }
+        val good = flashes.lat.indices.filter {
+            flashes.quality[it].toInt() == 0 && !flashes.lat[it].isNaN() && !flashes.lon[it].isNaN()
+        }
+        return FlashFile(
+            start,
+            FloatArray(good.size) { flashes.lat[good[it]] },
+            FloatArray(good.size) { flashes.lon[good[it]] },
+        )
+    }
+
+    private fun parse(url: String, warm: Boolean): GlmReader.Flashes {
+        val source = GlmReader.CachingSource(RangeSource(url), 1024, layout)
+        try {
+            if (warm) source.warmUp()
+            return GlmReader(source).readFlashes().also { source.learn() }
+        } catch (e: RuntimeException) {
+            // Truncated or corrupt data shows up as buffer errors in the parser.
+            throw IOException("unreadable GOES file", e)
+        } finally {
+            bytesFetched.addAndGet(source.bytesFetched)
         }
     }
 
-    /** Start of coverage from the file name: ..._sYYYYDDDHHMMSSt_... */
-    private fun startTimeMillis(key: String): Long {
-        val m = START_RE.find(key) ?: return System.currentTimeMillis()
-        val (y, doy, hh, mm, ss, tenth) = m.destructured
-        val c = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-        c.clear()
-        c.set(Calendar.YEAR, y.toInt())
-        c.set(Calendar.DAY_OF_YEAR, doy.toInt())
-        c.set(Calendar.HOUR_OF_DAY, hh.toInt())
-        c.set(Calendar.MINUTE, mm.toInt())
-        c.set(Calendar.SECOND, ss.toInt())
-        return c.timeInMillis + tenth.toInt() * 100L
-    }
-
-    private fun get(url: String, range: String?): ByteArray {
-        val b = Request.Builder().url(url)
-        if (range != null) b.header("Range", range)
-        http.newCall(b.build()).execute().use { r ->
+    private fun get(url: String): ByteArray {
+        http.newCall(Request.Builder().url(url).build()).execute().use { r ->
             if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-            return r.body?.bytes() ?: throw IOException("empty body")
+            val b = r.body?.bytes() ?: throw IOException("empty body")
+            bytesFetched.addAndGet(b.size.toLong())
+            return b
         }
     }
 
     /** HTTP range reads; [readMany] runs its requests concurrently. */
     private inner class RangeSource(private val url: String) : GlmReader.Source {
-        override fun read(offset: Long, len: Int): ByteArray =
-            get(url, "bytes=$offset-${offset + len - 1}")
+        private fun request(offset: Long, len: Int) = http.newCall(
+            Request.Builder().url(url).header("Range", "bytes=$offset-${offset + len - 1}").build()
+        )
+
+        private fun body(r: Response): ByteArray {
+            // 206 only: a 200 would mean the whole file came back from offset 0.
+            if (r.code != 206) throw IOException("HTTP ${r.code}")
+            return r.body?.bytes() ?: throw IOException("empty body")
+        }
+
+        override fun read(offset: Long, len: Int): ByteArray = request(offset, len).execute().use { body(it) }
 
         override fun readMany(offsets: LongArray, lens: IntArray): Array<ByteArray> {
             val out = arrayOfNulls<ByteArray>(offsets.size)
             val err = AtomicReference<IOException?>(null)
             val latch = CountDownLatch(offsets.size)
             for (i in offsets.indices) {
-                val req = Request.Builder().url(url)
-                    .header("Range", "bytes=${offsets[i]}-${offsets[i] + lens[i] - 1}")
-                    .build()
-                http.newCall(req).enqueue(object : Callback {
+                request(offsets[i], lens[i]).enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
                         err.compareAndSet(null, e)
                         latch.countDown()
                     }
 
                     override fun onResponse(call: Call, response: Response) {
-                        response.use {
-                            try {
-                                if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
-                                out[i] = it.body?.bytes() ?: throw IOException("empty body")
-                            } catch (e: IOException) {
-                                err.compareAndSet(null, e)
-                            }
+                        try {
+                            out[i] = response.use { body(it) }
+                        } catch (e: IOException) {
+                            err.compareAndSet(null, e)
                         }
                         latch.countDown()
                     }
@@ -250,13 +177,36 @@ class GlmClient(
             }
             if (!latch.await(30, TimeUnit.SECONDS)) throw IOException("range reads timed out")
             err.get()?.let { throw it }
-            @Suppress("UNCHECKED_CAST")
-            return out as Array<ByteArray>
+            return Array(out.size) { out[it]!! }
         }
     }
 
     companion object {
-        private val KEY_RE = Regex("<Key>([^<]+)</Key>")
+        private val KEY_RE = Regex("<Key>([^<]+\\.nc)</Key>")
         private val START_RE = Regex("_s(\\d{4})(\\d{3})(\\d{2})(\\d{2})(\\d{2})(\\d)_")
+
+        /** GOES-East (75.2 W) or GOES-West (137.0 W), split near the middle of their overlap. */
+        fun bucketFor(lon: Double) = if (lon > -106.0) "noaa-goes19" else "noaa-goes18"
+
+        fun satelliteFor(lon: Double) = if (lon > -106.0) "GOES-19" else "GOES-18"
+
+        private fun utc(millis: Long): OffsetDateTime = Instant.ofEpochMilli(millis).atOffset(ZoneOffset.UTC)
+
+        fun hourPrefix(millis: Long): String = utc(millis).let {
+            "GLM-L2-LCFA/%04d/%03d/%02d/".format(Locale.US, it.year, it.dayOfYear, it.hour)
+        }
+
+        fun keyAt(bucket: String, millis: Long): String = hourPrefix(millis) + utc(millis).let {
+            "OR_GLM-L2-LCFA_G%s_s%04d%03d%02d%02d%02d0".format(
+                Locale.US, bucket.takeLast(2), it.year, it.dayOfYear, it.hour, it.minute, it.second
+            )
+        }
+
+        /** Start of coverage from the file name: ..._sYYYYDDDHHMMSSt_... */
+        fun startMillis(key: String): Long? {
+            val (y, doy, hh, mm, ss, tenth) = (START_RE.find(key) ?: return null).destructured
+            return OffsetDateTime.of(y.toInt(), 1, 1, hh.toInt(), mm.toInt(), ss.toInt(), 0, ZoneOffset.UTC)
+                .plusDays(doy.toLong() - 1).toInstant().toEpochMilli() + tenth.toInt() * 100L
+        }
     }
 }
