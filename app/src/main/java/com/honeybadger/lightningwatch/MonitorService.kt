@@ -115,7 +115,6 @@ class MonitorService : Service() {
             } catch (_: Exception) {
             }
         }
-        if (MonitorState.lat.isNaN()) return false
         return try {
             startForeground(NOTIF_ONGOING, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             true
