@@ -9,7 +9,9 @@ import kotlin.math.cos
  * geocoding service.
  */
 object Places {
-    private class Place(val name: String, val region: String, val lat: Double, val lon: Double)
+    private class Place(
+        val name: String, val region: String, val lat: Double, val lon: Double, val rank: Int, val people: Int,
+    )
 
     @Volatile private var places: List<Place>? = null
 
@@ -20,12 +22,16 @@ object Places {
                 val f = line.split('\t')
                 if (f.size < 4) null
                 else Place(f[0], f[1], f[2].toDoubleOrNull() ?: return@mapNotNull null,
-                    f[3].toDoubleOrNull() ?: return@mapNotNull null)
+                    f[3].toDoubleOrNull() ?: return@mapNotNull null,
+                    f.getOrNull(4)?.toIntOrNull() ?: 9, f.getOrNull(5)?.toIntOrNull() ?: 0)
             }.toList()
         }
         places = list
         return list
     }
+
+    /** Every town with the map zoom to show it from. */
+    fun towns(ctx: Context) = load(ctx).map { MapLabels.Town(it.name, it.lat, it.lon, it.rank, it.people) }
 
     /** e.g. "near Tampa, Florida", or null if nothing within 80 km. */
     fun nearestLabel(ctx: Context, lat: Double, lon: Double): String? {

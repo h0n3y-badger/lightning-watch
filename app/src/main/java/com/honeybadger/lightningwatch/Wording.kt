@@ -4,7 +4,10 @@ import kotlin.math.roundToInt
 
 /** Every sentence about danger lives here, so screen and alerts always agree. */
 object Wording {
-    class Status(val color: String, val title: String, val detail: String)
+    /** What the status card should look like; the colours live in the theme. */
+    enum class Tone { OFF, WAITING, NO_DATA, CLEAR, NEARBY, COMING, DANGER }
+
+    class Status(val tone: Tone, val title: String, val detail: String)
 
     private const val THUNDER_RULE = "If you hear thunder, go inside right away."
 
@@ -12,22 +15,22 @@ object Wording {
         running: Boolean, a: Assessment?, problem: String?, located: Boolean, online: Boolean,
         thunderToday: Int?, now: Long, u: Units,
     ): Status {
-        if (!running) return Status(GREY, "Not watching", "Turn on the switch to get lightning alerts.")
-        if (!located) return Status(GREY, "Finding your location…", problem ?: "This can take a few seconds.")
-        if (a == null) return Status(GREY, "Checking the sky…", "Reading the last 30 minutes of satellite data.")
+        if (!running) return Status(Tone.OFF, "Not watching", "Turn on the switch to get lightning alerts.")
+        if (!located) return Status(Tone.WAITING, "Finding your location…", problem ?: "This can take a few seconds.")
+        if (a == null) return Status(Tone.WAITING, "Checking the sky…", "Reading the last 30 minutes of satellite data.")
         val stale = if (online || a.level == Level.NO_DATA) "" else
             " No internet right now: this is from ${(now - a.dataTimeMillis) / 60_000} min ago."
         val near = a.nearestKm?.let { "${u.distance(it)} to the ${Geo.compass(a.nearestBearing)}" }
         return when (a.level) {
             Level.NO_DATA -> Status(
-                GREY, "No lightning data",
+                Tone.NO_DATA, "No lightning data",
                 (if (online) "NOAA's satellite feed isn't updating. " else "No internet connection. ") +
                     "Don't rely on this app until it's back. $THUNDER_RULE"
             )
             Level.DANGER -> {
                 val wait = ((a.clearAtMillis - now + 59_999) / 60_000).toInt()
                 Status(
-                    RED, "Take shelter now",
+                    Tone.DANGER, "Take shelter now",
                     "Get out of the water and into a building or car. " + when {
                         wait > 0 -> "Wait at least $wait more min. New lightning close by restarts the clock."
                         else -> "Stay there: the app can't confirm the storm has passed yet."
@@ -35,15 +38,15 @@ object Wording {
                 )
             }
             Level.COMING -> Status(
-                ORANGE, "Storm heading your way",
+                Tone.COMING, "Storm heading your way",
                 "${chance(a)} chance of lightning near you within the hour, most likely ${window(a)}. Start packing up.$stale"
             )
             Level.NEARBY -> Status(
-                YELLOW, "Storm in the area",
+                Tone.NEARBY, "Storm in the area",
                 (near?.let { "Nearest lightning is $it. " } ?: "") + "Stay close to shelter.$stale"
             )
             Level.CLEAR -> Status(
-                GREEN, "No lightning nearby",
+                Tone.CLEAR, "No lightning nearby",
                 when {
                     stale.isNotEmpty() -> "Can't see new lightning until you're back online.$stale"
                     (thunderToday ?: 0) >= 15 -> "Thunderstorms are possible later: $thunderToday% chance in the next 12 hours."
@@ -91,10 +94,4 @@ object Wording {
         0 -> "in the next 15 minutes"
         else -> "in $from to ${from + 15} minutes"
     }
-
-    private const val GREY = "#455A64"
-    private const val GREEN = "#2E7D32"
-    private const val YELLOW = "#8A6D00"
-    private const val ORANGE = "#C75000"
-    private const val RED = "#C62828"
 }

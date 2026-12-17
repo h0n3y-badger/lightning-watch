@@ -62,4 +62,4 @@ python tools/model/replay.py data out
 ```
 
 `tools/release.sh` tests, builds, signs and checks a release in one go. The
-base map is rebuilt with `tools/build_map.py`.
+base map (`map.bin`) is rebuilt from Natural Earth with `tools/build_map.py`.

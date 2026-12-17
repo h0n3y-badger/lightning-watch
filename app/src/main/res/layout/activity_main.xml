@@ -1,287 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0B0F14"
-    android:fillViewport="true"
-    android:fitsSystemWindows="true">
+    android:background="?attr/colorSurface"
+    android:orientation="vertical">
 
-    <LinearLayout
+    <include layout="@layout/main_toolbar" />
+
+    <androidx.core.widget.NestedScrollView
+        android:id="@+id/scroll"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:padding="16dp">
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clipToPadding="false">
 
         <LinearLayout
-            android:id="@+id/statusCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:accessibilityLiveRegion="polite"
-            android:background="@drawable/card"
-            android:gravity="center_horizontal"
             android:orientation="vertical"
-            android:paddingHorizontal="20dp"
-            android:paddingVertical="28dp">
+            android:paddingHorizontal="16dp">
 
-            <TextView
-                android:id="@+id/statusTitle"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center"
-                android:textColor="#FFFFFF"
-                android:textSize="28sp"
-                android:textStyle="bold" />
+            <include layout="@layout/main_status" />
 
-            <TextView
-                android:id="@+id/statusDetail"
+            <!-- MainActivity sets the height so there is always page left to scroll by. -->
+            <include
+                android:id="@+id/mapPane"
+                layout="@layout/main_map"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center"
-                android:paddingTop="8dp"
-                android:textColor="#FFFFFF"
-                android:textSize="17sp" />
+                android:layout_height="320dp"
+                android:layout_marginBottom="8dp" />
+
+            <include layout="@layout/main_details" />
         </LinearLayout>
-
-        <!-- Shown only when something needs the user: one problem, one button. -->
-        <LinearLayout
-            android:id="@+id/fixCard"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:background="@drawable/card_dark"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:padding="14dp"
-            android:visibility="gone">
-
-            <TextView
-                android:id="@+id/fixText"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:textColor="#FFE082"
-                android:textSize="15sp" />
-
-            <Button
-                android:id="@+id/fixButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:backgroundTint="#1E88E5"
-                android:text="Fix"
-                android:textColor="#FFFFFF" />
-        </LinearLayout>
-
-        <Switch
-            android:id="@+id/monitorSwitch"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:background="@drawable/card_dark"
-            android:minHeight="56dp"
-            android:paddingHorizontal="16dp"
-            android:text="Watch for lightning"
-            android:textColor="#ECEFF1"
-            android:textSize="17sp" />
-
-        <LinearLayout
-            android:id="@+id/forecastCard"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:background="@drawable/card_dark"
-            android:orientation="vertical"
-            android:padding="16dp"
-            android:visibility="gone">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="Chance of lightning near you"
-                android:textColor="#B0BEC5"
-                android:textSize="15sp" />
-
-            <LinearLayout
-                android:id="@+id/forecastBars"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:baselineAligned="false"
-                android:orientation="horizontal"
-                android:paddingTop="10dp" />
-        </LinearLayout>
-
-        <TextView
-            android:id="@+id/facts"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:background="@drawable/card_dark"
-            android:lineSpacingMultiplier="1.25"
-            android:padding="16dp"
-            android:textColor="#ECEFF1"
-            android:textSize="16sp" />
-
-        <WebView
-            android:id="@+id/mapView"
-            tools:ignore="WebViewLayout"
-            android:layout_width="match_parent"
-            android:layout_height="360dp"
-            android:layout_marginTop="12dp"
-            android:contentDescription="Map of recent lightning and rain around you" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingTop="6dp"
-            android:text="Dots are lightning: yellow is new, brown is up to 30 minutes old. Inside the red ring is danger. Colors show rain."
-            android:textColor="#90A4AE"
-            android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/settingsButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:backgroundTint="#263238"
-            android:text="Settings"
-            android:textColor="#FFFFFF" />
-
-        <LinearLayout
-            android:id="@+id/settingsPanel"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/card_dark"
-            android:orientation="vertical"
-            android:padding="16dp"
-            android:visibility="gone">
-
-            <Switch
-                android:id="@+id/alertsSwitch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:minHeight="48dp"
-                android:text="Send me alerts"
-                android:textColor="#ECEFF1"
-                android:textSize="16sp" />
-
-            <Switch
-                android:id="@+id/quietSwitch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:minHeight="48dp"
-                android:text="Quiet hours (no alerts at all)"
-                android:textColor="#ECEFF1"
-                android:textSize="16sp" />
-
-            <LinearLayout
-                android:id="@+id/quietRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <Spinner
-                    android:id="@+id/quietStartSpinner"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_weight="1"
-                    android:contentDescription="Quiet hours start" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:paddingHorizontal="10dp"
-                    android:text="to"
-                    android:textColor="#ECEFF1"
-                    android:textSize="16sp" />
-
-                <Spinner
-                    android:id="@+id/quietEndSpinner"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_weight="1"
-                    android:contentDescription="Quiet hours end" />
-            </LinearLayout>
-
-            <Switch
-                android:id="@+id/rangeSwitch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:minHeight="48dp"
-                android:text="Also alert for any lightning within:"
-                android:textColor="#ECEFF1"
-                android:textSize="16sp" />
-
-            <LinearLayout
-                android:id="@+id/rangeRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <SeekBar
-                    android:id="@+id/rangeSlider"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_weight="1"
-                    android:contentDescription="Alert distance" />
-
-                <TextView
-                    android:id="@+id/rangeValue"
-                    android:layout_width="84dp"
-                    android:layout_height="wrap_content"
-                    android:gravity="end"
-                    android:textColor="#ECEFF1"
-                    android:textSize="16sp" />
-            </LinearLayout>
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingTop="10dp"
-                android:text="Shortest time between less urgent alerts (danger alerts always come at once)"
-                android:textColor="#ECEFF1"
-                android:textSize="16sp" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <SeekBar
-                    android:id="@+id/cooldownSlider"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_weight="1"
-                    android:contentDescription="Shortest time between alerts" />
-
-                <TextView
-                    android:id="@+id/cooldownValue"
-                    android:layout_width="84dp"
-                    android:layout_height="wrap_content"
-                    android:gravity="end"
-                    android:textColor="#ECEFF1"
-                    android:textSize="16sp" />
-            </LinearLayout>
-
-            <Switch
-                android:id="@+id/updatesSwitch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:minHeight="48dp"
-                android:text="Tell me about new versions"
-                android:textColor="#ECEFF1"
-                android:textSize="16sp" />
-        </LinearLayout>
-
-        <TextView
-            android:id="@+id/about"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingTop="16dp"
-            android:textColor="#90A4AE"
-            android:textSize="13sp" />
-    </LinearLayout>
-</ScrollView>
+    </androidx.core.widget.NestedScrollView>
+</LinearLayout>

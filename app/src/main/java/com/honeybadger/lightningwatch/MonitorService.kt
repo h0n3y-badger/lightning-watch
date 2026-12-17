@@ -171,11 +171,13 @@ class MonitorService : Service() {
             val lat = MonitorState.lat
             val lon = MonitorState.lon
             if (!lat.isNaN()) {
+                // Warn first; the wind can wait.
                 readLightning(lat, lon)
-                updateOutlook(lat, lon)
                 val a = MonitorState.assessment
-                next = Schedule.intervalMillis(urgency(a), MonitorState.outlook?.thunderSoon, appOpen)
                 if (a != null) announce(a)
+                publish()
+                updateOutlook(lat, lon)
+                next = Schedule.intervalMillis(urgency(a), MonitorState.outlook?.thunderSoon, appOpen)
             }
             if (MonitorState.online) UpdateChecker.maybeCheck(this, http)
         } catch (_: InterruptedException) {
@@ -227,8 +229,10 @@ class MonitorService : Service() {
             pass(wasFull)
             MonitorState.online = true
             assess(lat, lon)
-            // Sampling just found something close: read the whole half hour now.
+            // Sampling just found something close: say so, then read the whole half hour.
             if (!wasFull && needFull()) {
+                MonitorState.assessment?.takeIf { it.level == Level.DANGER }?.let { announce(it) }
+                publish()
                 pass(true)
                 assess(lat, lon)
             }
@@ -316,9 +320,11 @@ class MonitorService : Service() {
             val known = lm.getProviders(true).mapNotNull { lm.getLastKnownLocation(it) }
                 .filter { age(it) < maxAge && (!it.hasAccuracy() || it.accuracy < 5_000f) }
                 .minByOrNull { age(it) }
-            // Someone waiting for the first position gets the fastest, most capable fix.
-            val fix = known ?: freshFix(lm, lowPower = !first)
-                ?: if (!first && now - positionAt > 30 * 60_000L) freshFix(lm, lowPower = false) else null
+            // Someone looking at the screen while we have no current position gets the fastest, most capable fix.
+            val old = now - positionAt > 30 * 60_000L
+            val hurry = first || appOpen && old
+            val fix = known ?: freshFix(lm, lowPower = !hurry)
+                ?: if (!hurry && old) freshFix(lm, lowPower = false) else null
             if (fix != null) {
                 setPosition(fix.latitude, fix.longitude)
                 Prefs.savePosition(this, fix.latitude, fix.longitude)

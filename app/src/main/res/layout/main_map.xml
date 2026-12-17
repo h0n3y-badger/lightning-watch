@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/map_frame"
+    android:clipToOutline="true">
+
+    <com.honeybadger.lightningwatch.StormMap
+        android:id="@+id/map"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="Map of recent lightning and rain around you" />
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_margin="4dp"
+        android:orientation="vertical">
+
+        <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@+id/zoomIn"
+            style="@style/MapButton"
+            android:contentDescription="Zoom in"
+            app:srcCompat="@drawable/ic_add" />
+
+        <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@+id/zoomOut"
+            style="@style/MapButton"
+            android:contentDescription="Zoom out"
+            app:srcCompat="@drawable/ic_remove" />
+
+        <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@+id/recentre"
+            style="@style/MapButton"
+            android:contentDescription="Show my location"
+            app:srcCompat="@drawable/ic_my_location" />
+    </LinearLayout>
+</FrameLayout>
